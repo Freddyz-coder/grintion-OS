@@ -1,6 +1,6 @@
 # Installing Grintion-OS
 
-Grintion-OS 0.23.0 installs from the live ISO to a target disk or existing
+Grintion-OS 0.23.1 installs from the live ISO to a target disk or existing
 partitions. The installer supports automatic whole-disk partitioning or custom
 pre-existing partitions (`--custom`), multi-filesystem roots (ext4, Btrfs, XFS,
 F2FS), LUKS2 encryption for root and `/home`, swap partitions and root swapfiles,
@@ -30,8 +30,8 @@ shim. (After installation, user-owned Secure Boot can be enabled via MOK enrollm
 
 The boot menu offers two entries:
 
-- **Grintion-OS 0.23.0 (live, RAM)** - normal live boot.
-- **Grintion-OS 0.23.0 (recovery shell)** - drops to `/bin/sh` before runit.
+- **Grintion-OS 0.23.1 (live, RAM)** - normal live boot.
+- **Grintion-OS 0.23.1 (recovery shell)** - drops to `/bin/sh` before runit.
 
 The live session logs in as `root` with no password. This is intentional for a
 live medium: anyone with console access has root. Do not expose a live system to
@@ -55,8 +55,9 @@ Alternatively, boot with persistence and install KDE from that writable
 partition.
 
 The installer checks the package URL pacman will use before the desktop
-transaction starts, and reports a mirror that does not answer within 30 seconds
-instead of leaving the screen on `Retrieving packages...`. The transaction then
+transaction starts, and warns when that probe URL does not answer within 30
+seconds, then lets pacman try anyway so the real error is reported instead of a
+guessed network fault. The transaction then
 uses the Grintion progress renderer rather than pacman's `::` output: it shows
 the queue size, an ASCII progress bar, downloaded bytes, transfer rate, ETA,
 package percentage and the active package. If the package cache and the pacman
@@ -71,6 +72,7 @@ to `/var/log/grintion-desktop.log` for diagnosis.
 | `GRINTION_MIRROR_CONNECT_TIMEOUT` | `10` | Seconds allowed to open the preflight connection |
 | `GRINTION_MIRROR_CHECK_TIMEOUT` | `30` | Total seconds allowed for the preflight package request |
 | `GRINTION_DOWNLOAD_STALL_SECONDS` | `300` | No-progress time before pacman is stopped |
+| `GRINTION_LOCK_WAIT_SECONDS` | `120` | Seconds to wait for a package transaction that holds this root's lock |
 
 If the Arch Linux Archive host is the problem, point the image at a complete
 mirror that serves the pinned `/repos/<snapshot>` tree before running either

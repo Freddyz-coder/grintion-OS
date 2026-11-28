@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.23.1] - 2026-11-28
+
+### Fixed
+
+- **A desktop pre-install no longer reports "NOT installed" while the retry
+  fails the same way.** `grintion-desktop` now identifies a running `pacman`
+  by the root it targets (`--root`/`--sysroot`) instead of by process name, so
+  a transaction for a different root cannot keep this root's `db.lck` in
+  place; it waits for a transaction that really holds the lock instead of
+  burning three identical attempts; it retries with the sync databases shipped
+  in the image when `pacman -Sy` cannot reach the mirror; and the advisory
+  package-mirror preflight is a warning, so a mirror that rejects the Range
+  probe no longer aborts an install that would have worked. The install also
+  verifies the session command the greeter launches
+  (`startplasma-wayland`, `startxfce4`, `startlxqt`, `sway`, `i3`), so a
+  transaction that leaves it missing is reported instead of printed as a
+  success. The `garb` fallback no longer receives the package list twice.
+- **`grintion-install` offers LXQt in the guided wizard and explains a failed
+  desktop pre-install.** The summary prints the failing lines of
+  `/var/log/grintion-desktop.log` from the target instead of only
+  `NOT installed`, and the wizard's desktop menu now matches `garb`,
+  `grintion-desktop` and the documented install path (`none`, `xfce`, `lxqt`,
+  `i3`, `sway`, `kde`).
+
+### Tests
+
+- `./build/check.sh`: **307 passed**, 0 failures; shell syntax, shellcheck,
+  Python compilation, documentation links, executable bits, tracked-binary
+  hashes and staged-rootfs checks passed. The full pytest suite reports
+  **313 passed**.
+- `tests/test_system_tools.py` covers the root-aware lock handling, the
+  lock-wait deadline, the `pacman -Sy` fallback, the advisory preflight, the
+  verified session commands and the guided-wizard LXQt option.
+- The updated `grintion-desktop` was run against the real 0.23.0 rootfs in a
+  container with a stub package manager: `lxqt`, `sway`, `kde`, `xfce` and
+  `i3` all returned 0. A lock held by a pacman targeting another root was
+  cleared; a lock held by a pacman targeting this root was preserved and
+  reported after the wait.
+- No live Arch mirror transaction was completed in the build sandbox
+  (`archive.archlinux.org` transferred at roughly 10 KiB/s), so a full
+  multi-gigabyte desktop download was not rerun for this release. The
+  transaction, lock and post-install paths were exercised against the real
+  image instead.
+
 ## [0.23.0] - 2026-11-27
 
 ### Changed
