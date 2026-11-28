@@ -1,9 +1,60 @@
 # Verification
 
-This document records what was actually executed for Grintion-OS 0.23.0,
-0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0, 0.19.0, 0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3,
+This document records what was actually executed for Grintion-OS 0.23.1,
+0.23.0, 0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0, 0.19.0, 0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3,
 0.14.2, 0.14.1, 0.14.0, 0.13.1, 0.13.0, 0.12.1, 0.12.0 and the earlier work.
 It does not claim coverage of hardware or configurations that were not tested.
+
+## 0.23.1 desktop-install lock, sync and session fixes (2026-11-28)
+
+0.23.1 fixes installing a desktop (KDE, LXQt, Sway, XFCE or i3) from the live
+RAM session and from an installed system. The failure surfaced as
+`desktop: <name> (NOT installed)` at the end of `grintion-install`, and the
+suggested `sudo grintion-desktop install <name>` failed the same way.
+`grintion-desktop` now identifies a running `pacman` by the root it targets,
+so a transaction for another root cannot keep this root's `db.lck` in place;
+it waits for a transaction that really holds the lock, falls back to the sync
+databases shipped in the image when `pacman -Sy` cannot reach the mirror,
+treats the package-mirror preflight as advisory, and verifies the session
+command the greeter launches. `grintion-install` offers LXQt in the guided
+wizard and prints the failing `/var/log/grintion-desktop.log` lines when the
+pre-install does not finish.
+
+The final ISO was built from source commit `8d9227c` with the host-rootfs path
+and the staged Arch AppArmor parser (`GRINTION_APPARMOR_ROOT`). The pinned
+`make iso-pinned` path was not used for this release; the 0.23.0 attempt was
+blocked by `archive.archlinux.org` timeouts and the same host was used here.
+
+### Release artifact
+
+| Artifact | Value |
+| --- | --- |
+| ISO | `output/grintion-os-x86_64.iso`, 152,922,112 bytes (146 MiB) |
+| SHA-256 | `012d77b7e2c0b0f38a02886994d215ec1bba56cbb826ddd1c255988e2408f637` |
+| `BUILD-INFO` source commit | `8d9227c` |
+| Kernel | `6.12.114-grintion`, 13,530,112 bytes, SHA-256 `0928afb92a4712197f640a8650c54dd3fce80d77d935af48ef53e217a6c6d977` |
+| Live initramfs | 135,533,430 bytes, SHA-256 `868f478e8cde29bbaf772af14443f42268bf4da8fbbb8440a4b12a95bf3dbf18`; `/etc/grintion/version` = `0.23.1`; 9,559 entries |
+| Installed initramfs | 5,978,687 bytes, SHA-256 `af009881e75c7b8ce882ab540046a9ede1dae23e2565085cc6a5c2ba1d2d54f3` |
+| Limine entries | `Grintion-OS 0.23.1 (live, RAM)` and `Grintion-OS 0.23.1 (recovery shell)` |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `./build/check.sh` | **307 passed**, 0 failures; shell syntax, shellcheck, Python compilation, documentation links, executable bits, tracked-binary hashes, host inputs and staged-rootfs checks passed |
+| `python3 -m pytest tests/ -q` | **313 passed** |
+| `tests/test_system_tools.py` | Covers the root-aware lock handling, the lock-wait deadline, the `pacman -Sy` fallback, the advisory preflight, the verified session commands and the guided-wizard LXQt option |
+| ISO checksum | The artifact audit matched `grintion-os-x86_64.iso.sha256` |
+| `bin/release-audit artifact` | **38 ok, 0 warn, 0 fail, 1 info**; checksum, `BUILD-INFO` commit `8d9227c`, kernel and initramfs hashes, 0.23.1 boot entries, 9,559 initramfs entries, 12 set-ID paths, no baked SSH host keys, 42 audit rules, 177 AppArmor files and the LUKS2 persistence path verified |
+| BIOS live boot | Passed on the final ISO: `6.12.114-grintion`, DHCP `10.0.2.15`, network service, `LIVE`, `FIREWALL_OK`, AppArmor profiles in enforce mode, `SUDO_OK`, `DOCTOR_RC=0`, `AUDIT_RC=0`, `FBCON_OK` and clean `poweroff` |
+| UEFI live boot | The same test passed with OVMF and `e1000` |
+| BIOS installer / installed reboot | Passed on the final ISO: install completed, the target booted from disk, login, DHCP `10.0.2.15`, `INSTALLED`, yescrypt shadow entry, seatd socket and `sudo` |
+| UEFI installer / installed reboot | The same test passed with OVMF and the installed disk |
+| Updated `grintion-desktop` against the real 0.23.0 rootfs | `lxqt`, `sway`, `kde`, `xfce` and `i3` all returned 0 with a stub package manager. A lock held by a pacman targeting another root was cleared; a lock held by a pacman targeting this root was preserved and reported after the wait |
+| Desktop pre-install (live Arch mirrors) | Not run end-to-end: `archive.archlinux.org` transferred at roughly 10 KiB/s in the build sandbox, so a multi-gigabyte transaction was not completed |
+| Pinned rootfs (`make iso-pinned`) | Not used for this release; the host-rootfs path was used with the staged AppArmor parser |
+| Bare-metal installation / reboot | Not performed |
+| Independent third-party audit | Not performed; `grintion-release-audit` is an automated audit, not external review |
 
 ## 0.23.0 privacy and anti-forensic defaults (2026-11-27)
 
