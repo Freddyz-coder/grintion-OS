@@ -140,29 +140,72 @@ root_join() {
     printf '%s/%s\n' "$base" "${1#/}"
 }
 
-pacman_running() {
-    if command -v pgrep >/dev/null 2>&1; then
-        pgrep -x pacman >/dev/null 2>&1
-        return $?
-    fi
-    local comm
-    for comm in /proc/[0-9]*/comm; do
-        [ -r "$comm" ] || continue
-        if [ "$(cat "$comm" 2>/dev/null || true)" = "pacman" ]; then
-            return 0
+# Return the PIDs of pacman processes that operate on this target root.
+# Checking only the process name kept a stale db.lck in place whenever an
+# unrelated package transaction was running (the live image's own install, a
+# chroot, or the host's package manager), so every retry of
+# `grintion-desktop install` failed again with "unable to lock database".
+pacman_pids_for_root() {
+    local entry argv=() index root normalized target
+    target=$(readlink -f "$TARGET_ROOT" 2>/dev/null || printf '%s' "${TARGET_ROOT%/}")
+    for entry in /proc/[0-9]*; do
+        [ -r "$entry/comm" ] || continue
+        [ "$(cat "$entry/comm" 2>/dev/null || true)" = "pacman" ] || continue
+        root="/"
+        argv=()
+        mapfile -d '' -t argv < "$entry/cmdline" 2>/dev/null || true
+        for ((index = 1; index < ${#argv[@]}; index++)); do
+            case "${argv[index]}" in
+                --root|--sysroot)
+                    [ $((index + 1)) -lt ${#argv[@]} ] && root="${argv[index + 1]}"
+                    break
+                    ;;
+                --root=*|--sysroot=*)
+                    root="${argv[index]#*=}"
+                    break
+                    ;;
+            esac
+        done
+        normalized=$(readlink -f "$root" 2>/dev/null || printf '%s' "${root%/}")
+        if [ "$normalized" = "$target" ]; then
+            printf '%s\n' "${entry##*/}"
         fi
     done
-    return 1
 }
 
+# Remove db.lck only when nothing is using it. Returns non-zero while a
+# pacman that targets the same root is still running.
 clear_stale_pacman_lock() {
     local lock
     lock=$(root_join "/var/lib/pacman/db.lck")
     [ -e "$lock" ] || return 0
-    if pacman_running; then
-        return 0
+    if [ -n "$(pacman_pids_for_root)" ]; then
+        return 1
     fi
     rm -f "$lock" && warn "removed stale pacman database lock: $lock"
+}
+
+# A transaction that is still running holds db.lck legitimately, for example
+# while the installer works inside a chroot on a system that is also running
+# its own package operation. Wait for it instead of failing three identical
+# attempts against a live lock.
+wait_for_pacman_lock() {
+    local lock wait_seconds deadline
+    wait_seconds="${GRINTION_LOCK_WAIT_SECONDS:-120}"
+    case "$wait_seconds" in ''|*[!0-9]*) wait_seconds=120 ;; esac
+    lock=$(root_join "/var/lib/pacman/db.lck")
+    [ -e "$lock" ] || return 0
+    clear_stale_pacman_lock && return 0
+    warn "package database is locked by another transaction: $lock"
+    warn "waiting up to ${wait_seconds}s for it to finish..."
+    deadline=$((SECONDS + wait_seconds))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        sleep 2
+        [ -e "$lock" ] || return 0
+        clear_stale_pacman_lock && return 0
+    done
+    warn "the lock was not released; stop the running package manager and retry"
+    return 1
 }
 
 package_cache_dir() {
@@ -236,7 +279,15 @@ verify_package_source() {
             --range 0-1023 --output /dev/null "$url"; then
         return 0
     fi
-    die "package mirror did not answer within ${check_timeout}s: $url"$'\n'"        The desktop download needs working network access. The base installation is unaffected;"$'\n'"        boot the installed system, connect the network, then run: sudo grintion-desktop install ${NAME:-desktop}"$'\n'"        A slow or unreachable Arch Linux Archive host can be replaced with GRINTION_ALA_MIRRORS."
+    # This probe is advisory. A mirror that rejects Range requests, a proxy
+    # that strips them, or one package missing from the endpoint made every
+    # desktop install stop before pacman even ran, with a message that looked
+    # like a network fault. Let the package manager report the exact error; the
+    # progress renderer's stall watchdog still stops a transfer that never
+    # advances, and the transaction retries from the package cache.
+    warn "package mirror preflight failed for $url"
+    warn "letting the package manager try; a dead mirror is stopped by the download watchdog"
+    return 0
 }
 
 pkg_install() {
@@ -270,15 +321,18 @@ pkg_install() {
         # installed (ProblemsWhenInstalling.txt #9). Since 0.10.1 the pruned
         # seed also means the reinstall no longer logs bogus missing-file
         # warnings for paths that were never in the image.
-        manager=(pacman "${root_flag[@]}" -Sy --disable-download-timeout "${noconfirm[@]}")
+        manager=(pacman "${root_flag[@]}" --disable-download-timeout "${noconfirm[@]}")
     elif command -v garb >/dev/null 2>&1; then
-        manager=(garb "${root_flag[@]}" install "${pkgs[@]}")
+        # `install` already takes the package list; appending it again here was
+        # a duplicate, because the caller passes ${pkgs[@]} as well.
+        manager=(garb "${root_flag[@]}" install)
     else
         die "Neither pacman nor garb package manager found"
     fi
-
+    local sync_args=()
     if [ "$use_pacman" -eq 1 ]; then
-        clear_stale_pacman_lock
+        sync_args=(-Sy)
+        wait_for_pacman_lock || true
         verify_package_source
     fi
 
@@ -319,15 +373,24 @@ pkg_install() {
     fi
     for attempt in 1 2 3; do
         : > "$logfile"
+        if [ "$use_pacman" -eq 1 ]; then
+            # A preview run, a previous attempt or another transaction on the
+            # live system can leave the lock behind between attempts.
+            wait_for_pacman_lock || true
+        fi
         log "Installing packages (attempt $attempt/3): ${pkgs[*]}"
+        local attempt_manager=("${manager[@]}")
+        if [ "$use_pacman" -eq 1 ] && [ ${#sync_args[@]} -gt 0 ]; then
+            attempt_manager+=("${sync_args[@]}")
+        fi
         set +e
         if [ -n "$progress_tool" ]; then
             "$progress_tool" --root "$TARGET_ROOT" --cache-dir "$cache_dir" \
                 --log "$logfile" --stall-seconds "$stall_seconds" \
-                -- "${manager[@]}" "${overwrite[@]}" "${pkgs[@]}"
+                -- "${attempt_manager[@]}" "${overwrite[@]}" "${pkgs[@]}"
             rc=$?
         else
-            "${manager[@]}" "${overwrite[@]}" "${pkgs[@]}" 2>&1 | tee -a "$logfile"
+            "${attempt_manager[@]}" "${overwrite[@]}" "${pkgs[@]}" 2>&1 | tee -a "$logfile"
             rc=${PIPESTATUS[0]}
         fi
         set -e
@@ -385,8 +448,18 @@ pkg_install() {
             warn "package installation failed (exit $rc); retrying with overwrite limited to $new_conflicts newly reported conflict path(s)"
             continue
         fi
+        if [ "$use_pacman" -eq 1 ] && [ ${#sync_args[@]} -gt 0 ] \
+                && grep -q 'failed to synchronize all databases' "$logfile" 2>/dev/null; then
+            # The image ships the complete sync databases for its pinned
+            # snapshot. A mirror that cannot serve them must not abort a whole
+            # desktop install: retry with the databases that are already on
+            # disk instead of failing every attempt at `pacman -Sy`.
+            sync_args=()
+            warn "package database sync failed; retrying with the databases shipped in the image"
+            continue
+        fi
         if [ "$use_pacman" -eq 1 ] && grep -q 'unable to lock database' "$logfile" 2>/dev/null; then
-            clear_stale_pacman_lock
+            clear_stale_pacman_lock || true
         fi
         warn "package installation failed (exit $rc); retrying with the packages already downloaded"
         sleep 5
@@ -1205,6 +1278,17 @@ cmd_install() {
             expected+=("/usr/bin/$launch")
         fi
     fi
+    # The greeter launches a session command, not just the display manager.
+    # Verifying only the DM let a transaction that left the session binary
+    # missing report success; the graphical login then dropped straight back
+    # to the greeter and the desktop looked "not installed".
+    case "$NAME" in
+        kde)  expected+=(/usr/bin/startplasma-wayland) ;;
+        xfce) expected+=(/usr/bin/startxfce4) ;;
+        lxqt) expected+=(/usr/bin/startlxqt) ;;
+        sway) expected+=(/usr/bin/sway) ;;
+        i3)   expected+=(/usr/bin/i3) ;;
+    esac
     verify_binaries "${expected[@]}"
 
     install_session_desktop "$NAME"

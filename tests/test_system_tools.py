@@ -372,7 +372,12 @@ def test_desktop_preflights_a_real_package_url_with_a_deadline() -> None:
     assert "GRINTION_MIRROR_CHECK_TIMEOUT" in desktop
     assert "--connect-timeout" in desktop
     assert "--max-time" in desktop
-    assert "package mirror did not answer" in desktop
+    # The probe is advisory: a mirror that rejects Range requests, a proxy that
+    # strips them, or an endpoint missing one package must not abort the
+    # install before pacman can report the real error. The stall watchdog still
+    # stops a transfer that never advances.
+    assert "package mirror preflight failed" in desktop
+    assert "download watchdog" in desktop
 
 
 def test_desktop_bounds_a_stalled_package_download() -> None:
@@ -1277,8 +1282,44 @@ def test_desktop_normalizes_paths_and_clears_stale_pacman_lock() -> None:
     assert "root_join" in desktop
     assert "clear_stale_pacman_lock" in desktop
     assert "unable to lock database" in desktop
+    # A pacman that targets a different root must not keep this root's lock in
+    # place, and a transaction that really is running on this root must be
+    # waited for instead of failing three identical attempts.
+    assert "pacman_pids_for_root" in desktop
+    assert "--sysroot" in desktop
+    assert "wait_for_pacman_lock" in desktop
+    assert "GRINTION_LOCK_WAIT_SECONDS" in desktop
+    # A failed database sync falls back to the databases shipped in the image.
+    assert "failed to synchronize all databases" in desktop
+    assert "sync_args=()" in desktop
     for rel in ("bin/driver-select", "bin/garblib/backends.py", "bin/selfheal", "bin/doctor"):
         assert "db.lck" in (REPO_ROOT / rel).read_text(), rel
+
+
+def test_desktop_verifies_the_session_command_and_avoids_duplicate_targets() -> None:
+    desktop = (REPO_ROOT / "bin/desktop").read_text()
+    # A greeter launches the session command, not just the display manager.
+    for command in (
+        "/usr/bin/startplasma-wayland",
+        "/usr/bin/startxfce4",
+        "/usr/bin/startlxqt",
+        "/usr/bin/sway",
+        "/usr/bin/i3",
+    ):
+        assert command in desktop, command
+    # `garb install` already takes the package list; passing it again was a
+    # duplicate target list.
+    assert 'manager=(garb "${root_flag[@]}" install)' in desktop
+
+
+def test_installer_offers_lxqt_and_reports_the_desktop_failure() -> None:
+    installer = (REPO_ROOT / "bin/install").read_text()
+    assert "[3] LXQt" in installer
+    assert '3|lxqt) DESKTOP="lxqt"' in installer
+    # The summary must explain a failed pre-install instead of only repeating
+    # the command that just failed.
+    assert "grintion-desktop.log" in installer
+    assert "NOT installed" in installer
 
 
 def test_installer_custom_validation_and_blkid_parsing() -> None:
