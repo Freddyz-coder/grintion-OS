@@ -164,7 +164,7 @@ else
     mkfs.ext4 -F -L GRINTION_PERSIST "$TARGET_PART"
 fi
 
-step="[3/4]"
+step="[4/4]"
 if [ "$ENCRYPT" -eq 0 ]; then
     step="[2/3]"
 fi
@@ -181,7 +181,7 @@ trap - EXIT HUP INT TERM
 if [ "$ENCRYPT" -eq 1 ]; then
     cryptsetup close grintion-persist
     MAPPER_OPEN=0
-    echo "[4/4] done"
+    echo "done"
 else
     echo "[3/3] done"
 fi

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""grintion-usb - manage USBGuard, Thunderbolt/USB4, and USB data-block policies."""
+"""grintion-usb - manage USB device authorization defaults and Thunderbolt/USB4 policies.
+
+The block-data mode sets root-hub authorized_default=0 so newly attached
+non-HID devices stay unauthorized. It does not revoke an already-connected
+mass-storage device and it is not a USBGuard class policy; status and messages
+say so instead of claiming that data transfers are blocked.
+"""
 from __future__ import annotations
 
 import argparse
@@ -91,14 +97,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog=prog_name,
         parents=[common],
-        description="USBGuard, Thunderbolt authorization, and USB data-block management.",
+        description="USB device authorization defaults and Thunderbolt/USB4 management.",
     )
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("list", parents=[common], help="List connected USB/Thunderbolt devices")
     sub.add_parser("status", parents=[common], help="Show USB security and data-block status")
-    sub.add_parser("block-data", parents=[common], help="Block USB mass storage and untrusted data devices")
-    sub.add_parser("allow-data", parents=[common], help="Allow standard USB data devices")
+    sub.add_parser("block-data", parents=[common], help="Set newly attached USB devices to unauthorized by default")
+    sub.add_parser("allow-data", parents=[common], help="Set newly attached USB devices to authorized by default")
 
     p_auth = sub.add_parser("authorize", parents=[common], help="Authorize a USB device by name")
     p_auth.add_argument("device", help="Device name (e.g. 1-1, usb1)")
@@ -115,15 +121,18 @@ def main() -> int:
         st = {
             "usbguard_installed": usbguard_installed,
             "data_blocked": blocked,
+            "enforcement": "new-device-authorization-default",
+            "mass_storage_blocked": False,
             "device_count": len(devs),
             "authorized_count": sum(1 for d in devs if d["authorized"]),
         }
         if getattr(args, "json", False):
             print(json.dumps(st, indent=2))
         else:
-            print(f"USB Data Block Mode : {'ENABLED (Storage/Untrusted Blocked)' if blocked else 'DISABLED (Permissive)'}")
-            print(f"USBGuard Daemon     : {'INSTALLED' if usbguard_installed else 'NOT INSTALLED'}")
-            print(f"Devices Connected   : {len(devs)} ({st['authorized_count']} authorized)")
+            print(f"USB new-device default : {'UNAUTHORIZED' if blocked else 'AUTHORIZED'}")
+            print("Mass-storage blocking  : NOT ENFORCED (connected devices remain accessible)")
+            print(f"USBGuard Daemon        : {'INSTALLED (policy not configured)' if usbguard_installed else 'NOT INSTALLED'}")
+            print(f"Devices Connected      : {len(devs)} ({st['authorized_count']} authorized)")
         return 0
 
     if args.command == "list":
@@ -140,12 +149,13 @@ def main() -> int:
 
     if args.command == "block-data":
         set_data_block(True)
-        print("USB data-block mode ENABLED. Unauthorized mass storage and data transfers are blocked.")
+        print("USB new-device default set to UNAUTHORIZED. Devices attached from now on")
+        print("start unauthorized; already-connected mass storage is not blocked.")
         return 0
 
     if args.command == "allow-data":
         set_data_block(False)
-        print("USB data-block mode DISABLED. Standard USB devices permitted.")
+        print("USB new-device default set to AUTHORIZED. Standard USB devices are permitted.")
         return 0
 
     if args.command == "authorize":

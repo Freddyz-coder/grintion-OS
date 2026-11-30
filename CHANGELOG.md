@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.23.2] - 2026-11-30
+
+### Fixed
+
+- **The installer refuses requests that would destroy an existing home.**
+  `--keep-home` now requires an explicit existing home partition
+  (`--custom --home-part`), `--encrypt-home` requires a separate home
+  partition, the two flags cannot be combined on a home that already exists,
+  and `--home-size` is rejected on Btrfs instead of pretending `@home` has an
+  independent size. Recovery size, total layout and all partition arguments
+  are validated before `parted` writes a disk label. Secure Boot is a warning,
+  not a failure, in `--dry-run`. The normal `(recovery)` Limine entry now
+  carries `grintion.recovery=1`.
+- **Desktop uninstall can no longer remove the machine's base system.**
+  `grintion-desktop uninstall` keeps base/shared packages (`util-linux`,
+  `linux-firmware`, NetworkManager, PipeWire, polkit, xorg, dbus and seatd) and
+  requires `--force` to remove them, keeps the display-manager link and its
+  shared packages while another desktop is installed, and stops instead of
+  deleting session files when `pacman` fails.
+- **Account and service administration now does what it reports.**
+  `grintion-config user add` allocates a UID/GID in `1000..65533`, writes
+  passwd/group/shadow/gshadow, honors `--groups`, copies skel and owns the home
+  directory. Timezones are validated against zoneinfo, and service links under
+  `GRINTION_ROOT` are target-absolute. `grintion-service health` exits 2 when
+  `sv` is unavailable and enabled services exist.
+- **Network profiles are handled as data, not shell paths.** Saved-network
+  files use hex-encoded SSIDs, SSIDs and credentials reject control characters,
+  profile names are validated, saved-network JSON is escaped, `forget-network`
+  matches the stored SSID, status no longer invents an interface row, and
+  starting the base network beside NetworkManager is refused. The DNS leak
+  test no longer reports a constant PASS: without a real probe it reports
+  `tested: false` and exits 2.
+- **Audit, integrity and package tools stop overstating their results.**
+  Vulnerability conditions support `< <= = == != > >=` and ranges and fail
+  closed on unsupported syntax; provenance reports `unknown` unless it was
+  recorded; CycloneDX uses a real UUID and `NOASSERTION` for unknown licenses;
+  AppArmor compliance uses the real enforce count; integrity reports UID/GID
+  changes. `garb` enforces pins, compares release bumps as upgrades, refuses to
+  overwrite the trust anchor without `--force`, uses an exact cache match for
+  downgrades and reports the distribution version.
+- **Recovery and boot edges are closed.** The installed initramfs now includes
+  `grep`, `poweroff` and `reboot`; boot-health selects only entries carrying
+  `grintion.recovery=1` and syncs the fallback Limine config; persistence step
+  labels are no longer duplicated; the fallback nftables policy accepts only
+  the intended ICMP types.
+
+### Security
+
+- **USB and compliance text now describe the shipped behavior.** New devices
+  still require authorization by default, but mass-storage blocking is not
+  implemented; the CLI, security profiles, compliance detail, README and
+  hardening/roadmap docs no longer claim otherwise.
+- **False assurances were removed rather than papered over.** The DNS leak test
+  does not claim a pass it did not perform, and the audit no longer marks
+  provenance or signature state as verified when it was not recorded.
+
+### Tests
+
+- Added `tests/test_audit_fixes.py` for installer refusals and layout checks,
+  desktop uninstall protection, saved-network encoding, config user creation,
+  ownership integrity, scanner operators, SBOM metadata, package pins and
+  boot-health fallback selection.
+- `build/check.sh` now includes `tests/test_vm_pointer.py` and the new audit
+  regression tests. `./build/check.sh` and the full pytest suite both report
+  **336 passed**.
+
 ## [0.23.1] - 2026-11-28
 
 ### Fixed

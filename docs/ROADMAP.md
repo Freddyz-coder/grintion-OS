@@ -4,7 +4,7 @@ Grintion-OS is an x86_64 operating system with a source-built kernel, a runit
 userland, a live RAM overlay, a disk installer, and dual-backend package
 management. This roadmap turns the 0.9.0 gap list into ordered phases.
 
-**Planning baseline:** 0.23.1 (released). **Target:** 0.23.1 and later. Nothing here is a
+**Planning baseline:** 0.23.2 (released). **Target:** 0.23.2 and later. Nothing here is a
 promise of a date. A phase heading marked `[x]` means the deliverable exists;
 it does **not** mean every configuration is verified. Verification is tracked
 separately in [VERIFICATION.md](VERIFICATION.md).
@@ -74,10 +74,11 @@ world by default.
   container and `/etc/grintion/home.key`).
 - [x] Custom/manual partitioning (`--custom`, `--root-part`, `--esp-part`,
   `--swap-part`, `--home-part`) and guided layout wizard (`--tui`, `--interactive`).
-- [x] Dual-boot detection (automated probe of other ESPs/partitions for Windows
-  Boot Manager and Linux installations) and preservation of existing EFI boot entries.
-- [x] Separate `/home` support for both Btrfs subvolumes (`@home`) and dedicated
-  ext4/XFS partitions (`--home-size MIB`).
+- [~] Windows Boot Manager detection and chainload entries. Detection of other
+  Linux distributions is not implemented; existing EFI boot entries are left untouched.
+- [~] Separate `/home` support for Btrfs subvolumes (`@home`) and dedicated
+  ext4/XFS/F2FS partitions (`--home-size MIB`). A Btrfs `@home` shares the pool, so
+  an independent `--home-size` is rejected instead of being silently ignored.
 - [x] Multi-filesystem support: ext4, Btrfs, XFS, and F2FS root filesystems.
 - [x] Swap partition (`--swap-size`) and swap file on root (`--swap-file`) with
   automatic nodatacow attribute on Btrfs.
@@ -107,9 +108,9 @@ computer.
   `grintion-boot-health` records attempts, checks active sessions via
   `verify-session`, and automatically rolls back the Limine default entry to the
   last known snapshot or recovery entry if 3 consecutive failures occur.
-- [x] Read-only recovery partition support: installer support (`--recovery-partition`,
-  `--recovery-size`), standalone recovery environment kernel/initramfs, and
-  `grintion-chroot` recovery workflow.
+- [~] Recovery partition reservation (`--recovery-partition`, `--recovery-size`) and
+  marked recovery boot entries. The partition is not yet formatted/populated with a
+  standalone kernel/initramfs; `grintion-chroot` provides the live-media rescue workflow.
 - [x] Snapshot manager (`grintion-snapshot create/list/delete/boot/rollback`) with
   direct active root rollback (`rollback NAME`).
 - [x] Backup/restore tool: `grintion-backup` (`create`, `restore`, `list`, `verify`,
@@ -284,7 +285,9 @@ after explicit `continue`.
   tamper-evident audit trail (`grintion-audit-log`).
 - [x] AIDE/file-integrity baseline and a boot-time check of critical binaries (`grintion-integrity`).
 - [x] rkhunter/chkrootkit integration and scheduled scans (`grintion-scan`).
-- [x] USBGuard, Thunderbolt/USB4 authorization, USB data-block mode (`grintion-usb`).
+- [~] Thunderbolt/USB4 authorization and a new-device USB authorization default
+  (`grintion-usb`). USBGuard is not enabled and has no class-based policy; connected
+  mass storage is not blocked.
 - [x] `grintion-audit` installed-package vulnerability scanner.
 - [x] Encrypted secret store, secure deletion, certificate-store manager (`grintion-vault`).
 - [x] Privacy dashboard: permissions, listening ports, recent outbound
@@ -296,7 +299,7 @@ after explicit `continue`.
 **Phase 8 delivered:** AppArmor profiles (`bin.grintion-network`, `usr.bin.garb`, `usr.bin.browser-sandbox`),
 application sandboxing (`grintion-sandbox`), service sandboxes (`etc/grintion/service-sandboxes.d/default.conf`),
 auditd logging & sudo I/O trails (`grintion-audit-log`), file integrity verification (`grintion-integrity`),
-anti-malware scans (`grintion-scan`), USBGuard & data-block control (`grintion-usb`),
+anti-malware scans (`grintion-scan`), USB new-device authorization default (`grintion-usb`; USBGuard policy pending),
 vault & CA trust management (`grintion-vault`), privacy dashboard (`grintion-privacy`),
 brute-force defense (`grintion-shield`), security profile orchestration (`grintion-security`),
 and install-time profile selection (`--security-profile`). Negative boundary tests

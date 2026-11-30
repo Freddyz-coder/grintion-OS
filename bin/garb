@@ -525,6 +525,7 @@ def cmd_install(args: argparse.Namespace) -> None:
     paths.ensure_runtime()
     db = Database(paths)
     index = load_indexes(paths)
+    pins = load_pins(paths)
     targets: list[tuple[str, Path, dict]] = []
     for spec in args.package:
         candidate = Path(spec)
@@ -537,6 +538,14 @@ def cmd_install(args: argparse.Namespace) -> None:
             if entry is None:
                 die(f"package not found in any repository: {spec}")
             targets.append((spec, Path(), entry))
+
+    for name, _archive, entry in targets:
+        if name in pins and str(entry.get("version")) != pins[name]:
+            die(
+                f"{name} is pinned to {pins[name]}; refusing to install "
+                f"{entry.get('version')}. Update or remove the pin in "
+                "/etc/garb/pins.conf first."
+            )
 
     repository_names = [name for name, archive, _ in targets if archive == Path()]
     local_targets = [(name, archive, metadata) for name, archive, metadata in targets if archive != Path()]
@@ -747,11 +756,21 @@ def save_holds(paths: Paths, holds: set[str]) -> None:
     paths.holds.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def package_version_key(entry: dict) -> tuple:
+    """Order by (version, release); a release bump is a real update."""
+    try:
+        release = int(entry.get("release", 1) or 1)
+    except (TypeError, ValueError):
+        release = 1
+    return (version_tuple(str(entry.get("version", "0"))), release)
+
+
 def cmd_upgrade(args: argparse.Namespace) -> None:
     paths = args.paths
     db = Database(paths)
     index = load_indexes(paths)
     holds = load_holds(paths)
+    pins = load_pins(paths)
     names = args.package or [name for name in db.data["packages"] if name in index]
     upgrades = []
     for name in names:
@@ -762,7 +781,16 @@ def cmd_upgrade(args: argparse.Namespace) -> None:
         available = index.get(name)
         if not installed or not available:
             continue
-        if version_tuple(available.get("version", "0")) > version_tuple(installed.get("version", "0")):
+        if name in pins:
+            pinned = pins[name]
+            if str(installed.get("version")) != pinned:
+                warn(
+                    f"{name} is pinned to {pinned} but {installed.get('version')} is "
+                    "installed; refusing to change it"
+                )
+            log(f"skipping pinned package: {name} ({pinned})")
+            continue
+        if package_version_key(available) > package_version_key(installed):
             upgrades.append(name)
     if not upgrades:
         log("nothing to upgrade")
@@ -787,7 +815,7 @@ def cmd_list(args: argparse.Namespace) -> None:
         if args.upgradable:
             if installed is None or available is None:
                 continue
-            if version_tuple(available.get("version", "0")) <= version_tuple(installed.get("version", "0")):
+            if package_version_key(available) <= package_version_key(installed):
                 continue
         entry = installed or available or {}
         state = "installed" if installed else "available"
@@ -884,8 +912,23 @@ def cmd_keygen(args: argparse.Namespace) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     private = directory / "private.pem"
     public = directory / "public.pem"
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True)
-    subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)], check=True)
+    if (private.exists() or public.exists()) and not getattr(args, "force", False):
+        die(
+            f"refusing to overwrite the existing repository key in {directory}; "
+            "replacing it invalidates every published signature (use --force to overwrite)"
+        )
+    previous_umask = os.umask(0o077)
+    try:
+        subprocess.run(
+            ["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)],
+            check=True,
+        )
+        subprocess.run(
+            ["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)],
+            check=True,
+        )
+    finally:
+        os.umask(previous_umask)
     os.chmod(private, 0o600)
     print(f"[+] private key: {private}")
     print(f"[+] public key:  {public}")
@@ -1050,7 +1093,9 @@ def cmd_downgrade(args: argparse.Namespace) -> None:
     log(f"downgrading {pkg} from {installed.get('version')} to {version}")
 
     archive = None
-    for candidate in paths.cache.glob(f"**/{pkg}-{version}*.garb"):
+    # Require the version/release separator so 1.2.3 does not match 1.2.30,
+    # and require the package name to be exact.
+    for candidate in paths.cache.glob(f"**/{pkg}-{version}-*.garb"):
         if candidate.is_file():
             archive = candidate
             break
@@ -1248,6 +1293,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     keygen = sub.add_parser("keygen", help="create an Ed25519 repository key pair")
     keygen.add_argument("directory")
+    keygen.add_argument(
+        "--force", action="store_true",
+        help="overwrite an existing private/public key pair",
+    )
     keygen.set_defaults(func=cmd_keygen)
 
     sign_index = sub.add_parser("sign-index", help="sign an existing index.json")

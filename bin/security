@@ -3,8 +3,8 @@
 
 A profile is not considered applied merely because /etc/grintion/security.conf
 was written. The default path applies the firewall, loads the AppArmor policy,
-sets the USB data policy, and then verifies the result. Use --config-only when
-staging an image or testing without a live kernel.
+sets the USB new-device authorization default, and then verifies the result.
+Use --config-only when staging an image or testing without a live kernel.
 """
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ PROFILES = {
         "auditd_enabled": True,
     },
     "server": {
-        "description": "Hardened server profile: restricted listeners, USB data blocking, audit rules.",
+        "description": "Hardened server profile: restricted listeners, new USB devices unauthorized, audit rules.",
         "firewall_default": "strict_drop",
         "apparmor_mode": "enforce_all",
         "usb_data_block": True,
@@ -64,7 +64,7 @@ PROFILES = {
         "auditd_enabled": True,
     },
     "kiosk": {
-        "description": "Locked-down kiosk mode: strict inbound drop and USB data blocking.",
+        "description": "Locked-down kiosk mode: strict inbound drop and new USB devices unauthorized.",
         "firewall_default": "strict_drop",
         "apparmor_mode": "enforce_all",
         "usb_data_block": True,
@@ -73,7 +73,7 @@ PROFILES = {
         "auditd_enabled": True,
     },
     "air-gapped": {
-        "description": "Offline isolated station: all network traffic blocked, USB storage blocked.",
+        "description": "Offline isolated station: all network traffic blocked, new USB devices unauthorized.",
         "firewall_default": "drop_all",
         "apparmor_mode": "enforce_all",
         "usb_data_block": True,
@@ -581,7 +581,12 @@ def check_compliance(name: str) -> dict:
     add(
         "usb_data_block",
         "ok" if actual_usb else "fail",
-        f"USB data blocking is {'enabled' if usb_blocked else 'disabled'}",
+        (
+            "new USB devices are unauthorized by default; connected mass storage "
+            "is not blocked (no USBGuard class policy)"
+            if usb_blocked
+            else "new USB devices are authorized by default; mass storage is not blocked"
+        ),
         usb_blocked,
     )
 
@@ -654,8 +659,8 @@ def check_compliance(name: str) -> dict:
         add(
             "apparmor",
             "ok",
-            f"AppArmor is enforcing {apparmor.get('kernel_enforce', 0)} profile(s)",
-            apparmor.get("kernel_enforce"),
+            f"AppArmor is enforcing {apparmor.get('kernel_enforce_count', apparmor.get('kernel_loaded', 0))} profile(s)",
+            apparmor.get("kernel_enforce_count", apparmor.get("kernel_loaded")),
         )
     else:
         issues = apparmor.get("issues") or ["AppArmor verification failed"]

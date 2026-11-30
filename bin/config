@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -96,7 +98,23 @@ def get_current_config() -> dict:
 
 
 def set_timezone(tz: str) -> None:
+    if (
+        not tz
+        or tz.startswith("/")
+        or any(ord(char) < 32 for char in tz)
+        or any(part in ("", ".", "..") for part in tz.split("/"))
+    ):
+        raise SystemExit(f"[-] invalid timezone: {tz!r}")
     zone_path = root_path(f"/usr/share/zoneinfo/{tz}")
+    zone_root = root_path("/usr/share/zoneinfo")
+    if zone_root.is_dir():
+        valid = zone_path.is_file()
+    else:
+        # A test/staging root may not copy zoneinfo yet; validate against the
+        # host's tz database instead of accepting an arbitrary path fragment.
+        valid = (Path("/usr/share/zoneinfo") / tz).is_file()
+    if not valid:
+        raise SystemExit(f"[-] unknown timezone: {tz}")
     target_link = root_path("/etc/localtime")
     target_link.parent.mkdir(parents=True, exist_ok=True)
 
@@ -176,32 +194,152 @@ def list_users() -> list[dict]:
     return users
 
 
+def _etc_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+
+def _write_etc_lines(path: Path, lines: list[str], mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    temporary.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    os.chmod(temporary, mode)
+    temporary.replace(path)
+
+
 def add_user(username: str, groups: str = "") -> None:
+    """Create a complete local account.
+
+    /etc/passwd alone is not an account: PAM needs a shadow entry, sudo/wheel
+    need group membership, and the home directory must be owned by the new
+    UID. UIDs are allocated inside the normal 1000..65533 range so a stale
+    `nobody` entry cannot push a new user to 65534/65535.
+    """
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]*", username) or username == "root":
+        raise SystemExit(f"[-] invalid username: {username!r}")
+
     passwd_path = root_path("/etc/passwd")
-    if any(u["username"] == username for u in list_users()):
+    users = list_users()
+    if any(user["username"] == username for user in users):
         print(f"[!] user {username} already exists", file=sys.stderr)
         return
-    # Direct append if running in test container/root
-    next_uid = 1000
-    existing = [u["uid"] for u in list_users() if u["uid"] >= 1000]
-    if existing:
-        next_uid = max(existing) + 1
-    line = f"{username}:x:{next_uid}:{next_uid}::/home/{username}:/bin/bash\n"
-    passwd_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(passwd_path, "a", encoding="utf-8") as f:
-        f.write(line)
+
+    used_uids = {user["uid"] for user in users} | {65534, 65535}
+    next_uid = next((uid for uid in range(1000, 65534) if uid not in used_uids), None)
+    if next_uid is None:
+        raise SystemExit("[-] no free user ID in the normal 1000..65533 range")
 
     group_path = root_path("/etc/group")
-    if group_path.is_file():
-        with open(group_path, "a", encoding="utf-8") as f:
-            f.write(f"{username}:x:{next_uid}:\n")
-        if groups:
-            # Append username to requested groups
-            pass
+    group_lines = _etc_lines(group_path)
+    gid_by_name: dict[str, int] = {}
+    for line in group_lines:
+        parts = line.split(":")
+        if len(parts) >= 4 and parts[2].isdigit():
+            gid_by_name[parts[0]] = int(parts[2])
+
+    used_gids = set(gid_by_name.values()) | {65534, 65535}
+    if username in gid_by_name:
+        primary_gid = gid_by_name[username]
+    elif next_uid not in used_gids:
+        primary_gid = next_uid
+    else:
+        primary_gid = next(
+            (gid for gid in range(1000, 65534) if gid not in used_gids), None
+        )
+        if primary_gid is None:
+            raise SystemExit("[-] no free group ID in the normal 1000..65533 range")
+
+    requested = [name for name in re.split(r"[,\s]+", groups.strip()) if name]
+    missing = sorted({name for name in requested if name not in gid_by_name})
+    if missing:
+        raise SystemExit(
+            "[-] requested group(s) do not exist: " + ", ".join(missing)
+        )
+    requested = sorted(set(requested) - {username})
+
+    # Passwd and primary group.
+    passwd_lines = _etc_lines(passwd_path)
+    passwd_lines.append(
+        f"{username}:x:{next_uid}:{primary_gid}::/home/{username}:/bin/bash"
+    )
+
+    new_group_lines: list[str] = []
+    group_seen = False
+    for line in group_lines:
+        parts = line.split(":")
+        if len(parts) < 4:
+            new_group_lines.append(line)
+            continue
+        name, password, gid, members = parts[0], parts[1], parts[2], parts[3]
+        member_list = [member for member in members.split(",") if member]
+        if name == username:
+            group_seen = True
+        elif name in requested and username not in member_list:
+            member_list.append(username)
+        new_group_lines.append(":".join([name, password, gid, ",".join(member_list)]))
+    if not group_seen:
+        new_group_lines.append(f"{username}:x:{primary_gid}:")
+
+    # Shadow: a locked password entry is deliberate. The administrator sets a
+    # password explicitly (chpasswd) after the account exists.
+    shadow_path = root_path("/etc/shadow")
+    shadow_lines = [
+        line for line in _etc_lines(shadow_path) if line.split(":", 1)[0] != username
+    ]
+    last_change = int(time.time() // 86400)
+    shadow_lines.append(f"{username}:!:{last_change}:0:99999:7:::")
+
+    gshadow_path = root_path("/etc/gshadow")
+    gshadow_lines = _etc_lines(gshadow_path)
+    new_gshadow_lines: list[str] = []
+    gshadow_seen = False
+    for line in gshadow_lines:
+        parts = line.split(":")
+        if len(parts) < 4:
+            new_gshadow_lines.append(line)
+            continue
+        name, password, admins, members = parts[0], parts[1], parts[2], parts[3]
+        if name == username:
+            gshadow_seen = True
+            new_gshadow_lines.append(line)
+            continue
+        member_list = [member for member in members.split(",") if member]
+        if name in requested and username not in member_list:
+            member_list.append(username)
+        new_gshadow_lines.append(":".join([name, password, admins, ",".join(member_list)]))
+    if not gshadow_seen:
+        new_gshadow_lines.append(f"{username}:!::")
 
     home_dir = root_path(f"/home/{username}")
     home_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[*] added user {username} (uid {next_uid})")
+    skeleton = root_path("/etc/skel")
+    if skeleton.is_dir():
+        for item in skeleton.iterdir():
+            target = home_dir / item.name
+            if target.exists() or target.is_symlink():
+                continue
+            if item.is_dir():
+                shutil.copytree(item, target, symlinks=True)
+            else:
+                shutil.copy2(item, target, follow_symlinks=False)
+
+    os.chmod(home_dir, 0o700)
+    try:
+        os.chown(home_dir, next_uid, primary_gid)
+        for root_dir, dirs, files in os.walk(home_dir):
+            os.chown(root_dir, next_uid, primary_gid)
+            for name in dirs + files:
+                os.lchown(Path(root_dir) / name, next_uid, primary_gid)
+    except OSError as exc:
+        print(f"[!] could not set home ownership: {exc}", file=sys.stderr)
+
+    _write_etc_lines(passwd_path, passwd_lines)
+    _write_etc_lines(group_path, new_group_lines)
+    _write_etc_lines(shadow_path, shadow_lines, mode=0o600)
+    _write_etc_lines(gshadow_path, new_gshadow_lines, mode=0o600)
+    print(f"[*] added user {username} (uid {next_uid}, gid {primary_gid})")
 
 
 def list_services() -> list[dict]:
@@ -237,7 +375,13 @@ def enable_service(name: str) -> None:
     service_dir.mkdir(parents=True, exist_ok=True)
     link = service_dir / name
     if not link.exists() and not link.is_symlink():
-        link.symlink_to(sv_dir)
+        # Under GRINTION_ROOT the link is written into a staged target. It
+        # must be target-absolute (/etc/sv/NAME); using the host path would
+        # dangle once the target boots without the host prefix mounted.
+        if os.environ.get("GRINTION_ROOT", "").rstrip("/"):
+            link.symlink_to(f"/etc/sv/{name}")
+        else:
+            link.symlink_to(sv_dir)
     print(f"[*] enabled service {name}")
 
 

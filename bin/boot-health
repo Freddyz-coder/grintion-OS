@@ -94,7 +94,17 @@ find_revert_entry() {
     local entry=""
     entry=$(grep -m1 -E '^/[^/]*[Ss]napshot' "$conf" 2>/dev/null | tr -d '/' || true)
     if [ -z "$entry" ]; then
-        entry=$(grep -m1 -E '^/[^/]*\(recovery\)' "$conf" 2>/dev/null | tr -d '/' || true)
+        # The label alone proves nothing: only an entry whose own cmdline
+        # carries grintion.recovery=1 is allowed to satisfy the fallback.
+        entry=$(awk '
+            function remember() {
+                if (block ~ /grintion\.recovery=1/) selected = name
+                block = ""
+            }
+            /^\// { remember(); name = $0; block = $0; next }
+            { block = block "\n" $0 }
+            END { remember(); if (selected != "") print selected }
+        ' "$conf" 2>/dev/null | tr -d '/' || true)
     fi
     [ -n "$entry" ] || return 1
     printf '%s\n' "$entry"
@@ -176,6 +186,15 @@ auto_revert() {
     fi
     chmod "$mode" "$temporary" 2>/dev/null || chmod 0644 "$temporary"
     mv -f "$temporary" "$limine_conf"
+
+    # The fallback loader may read EFI/BOOT/limine.conf instead of the copy at
+    # the ESP root. Keep every existing copy in sync with the revert.
+    local fallback
+    fallback="$(dirname "$limine_conf")/EFI/BOOT/limine.conf"
+    if [ -f "$fallback" ] && [ "$fallback" != "$limine_conf" ]; then
+        cp -p "$limine_conf" "$fallback" \
+            || echo "[!] could not update fallback Limine configuration: $fallback" >&2
+    fi
 
     ensure_state
     printf '%s auto-reverted default entry to %s after %s attempts\n' \

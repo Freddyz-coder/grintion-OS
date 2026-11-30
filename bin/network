@@ -108,6 +108,44 @@ get_saved_networks_dir() {
     echo "$dir"
 }
 
+json_escape() {
+    printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+conf_value() {
+    # Print a raw INI value without stripping quotes or embedded spaces.
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$2" 2>/dev/null | head -n 1 | tr -d '\r'
+}
+
+validate_ssid() {
+    [ -n "${1:-}" ] || die "an SSID must not be empty"
+    if printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        die "an SSID must not contain control characters or newlines"
+    fi
+}
+
+validate_secret() {
+    if printf '%s' "${1:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        die "credentials must not contain control characters or newlines"
+    fi
+}
+
+safe_profile_name() {
+    case "${1:-}" in
+        ''|.|..|*[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    return 0
+}
+
+saved_network_file() {
+    # Encode the SSID instead of using it as a path component. SSIDs are
+    # arbitrary byte strings and can contain '/', '..' or a newline.
+    local encoded
+    encoded=$(printf '%s' "$1" | od -An -tx1 | tr -d ' \n')
+    [ -n "$encoded" ] || die "cannot encode SSID for storage"
+    printf '%s/%s.conf\n' "$(get_saved_networks_dir)" "$encoded"
+}
+
 ensure_config() {
     [ -f "$CONFIG" ] && return 0
     mkdir -p "$(dirname "$CONFIG")"
@@ -219,6 +257,9 @@ apply_services() {
         warn "sv is not available; restart network and wpa_supplicant manually"
         return 0
     fi
+    if [ -e /var/service/NetworkManager ] || [ -L /var/service/NetworkManager ]; then
+        die "NetworkManager is the active network backend; manage this system with nmcli/NetworkManager, or disable the NetworkManager service before using grintion-network"
+    fi
     mkdir -p /var/service
     if network_wifi_configured; then
         ln -sfn /etc/sv/wpa_supplicant /var/service/wpa_supplicant
@@ -242,21 +283,33 @@ cmd_status() {
         if [ -z "$sections" ]; then
             echo "  (no explicit interface sections; wired DHCP is automatic)"
         fi
-        for section in $sections; do
-            if [ "$section" = "wifi" ]; then
-                ssid=$(network_conf_get wifi ssid || true)
-                iface=$(network_conf_get wifi interface || true)
-                ent=$(network_conf_get wifi enterprise || true)
-                echo "  wifi ${iface:-wlan0}: ssid=${ssid:-<not configured>} enterprise=${ent:-0}" \
-                     "mac_randomize=$(network_mac_randomization_mode wifi)"
-            else
-                echo "  interface $section: mode=$(network_conf_get "$section" mode || true)" \
-                     "address=$(network_conf_get "$section" static_ip || true)" \
-                     "gateway=$(network_conf_get "$section" gateway || true)" \
-                     "metered=$(network_conf_get "$section" metered || false)" \
-                     "mac_randomize=$(network_mac_randomization_mode "$section")"
-            fi
-        done
+        # network_sections prints "interface eth0"; the old unquoted for-loop
+        # split that into a phantom "interface" row plus the real device.
+        while IFS= read -r section; do
+            [ -n "$section" ] || continue
+            case "$section" in
+                wifi)
+                    ssid=$(network_conf_get wifi ssid || true)
+                    iface=$(network_conf_get wifi interface || true)
+                    ent=$(network_conf_get wifi enterprise || true)
+                    echo "  wifi ${iface:-wlan0}: ssid=${ssid:-<not configured>} enterprise=${ent:-0}" \
+                         "mac_randomize=$(network_mac_randomization_mode wifi)"
+                    ;;
+                interface\ *)
+                    section_iface=${section#interface }
+                    echo "  interface $section_iface: mode=$(network_conf_get "$section_iface" mode || true)" \
+                         "address=$(network_conf_get "$section_iface" static_ip || true)" \
+                         "gateway=$(network_conf_get "$section_iface" gateway || true)" \
+                         "metered=$(network_conf_get "$section_iface" metered || false)" \
+                         "mac_randomize=$(network_mac_randomization_mode "$section_iface")"
+                    ;;
+                *)
+                    echo "  $section: mode=$(network_conf_get "$section" mode || true)"
+                    ;;
+            esac
+        done <<EOF
+$sections
+EOF
     fi
     echo
     if command -v ip >/dev/null 2>&1; then
@@ -264,7 +317,17 @@ cmd_status() {
     fi
     echo
     if command -v sv >/dev/null 2>&1; then
-        sv status network wpa_supplicant 2>/dev/null || true
+        if [ -e /var/service/NetworkManager ] || [ -L /var/service/NetworkManager ]; then
+            echo "backend: NetworkManager (base network service must stay disabled)"
+            sv status NetworkManager 2>/dev/null || true
+        else
+            sv status network 2>/dev/null || true
+        fi
+        if network_wifi_configured; then
+            sv status wpa_supplicant 2>/dev/null || true
+        else
+            echo "wpa_supplicant: not configured"
+        fi
     fi
 }
 
@@ -294,8 +357,10 @@ dns = $dns"
 cmd_connect() {
     ssid=${1:-}
     [ -n "$ssid" ] || die "usage: connect SSID [PASSPHRASE]"
+    validate_ssid "$ssid"
     if [ $# -ge 2 ]; then
         psk=$2
+        validate_secret "$psk"
     elif [ -t 0 ]; then
         printf 'Wi-Fi passphrase for %s (leave empty for an open network): ' "$ssid"
         stty -echo
@@ -328,6 +393,9 @@ cmd_connect_enterprise() {
     [ -n "$ssid" ] || die "usage: connect-enterprise SSID --identity ID --password PASS"
     [ -n "$OPT_IDENTITY" ] || die "--identity is required for WPA-Enterprise"
     [ -n "$OPT_PASSWORD" ] || die "--password is required for WPA-Enterprise"
+    validate_ssid "$ssid"
+    validate_secret "$OPT_IDENTITY"
+    validate_secret "$OPT_PASSWORD"
 
     iface=$(network_conf_get wifi interface || true)
     iface=${iface:-wlan0}
@@ -357,8 +425,9 @@ cmd_save_network() {
     ssid=${1:-}
     psk=${2:-}
     [ -n "$ssid" ] || die "usage: save-network SSID [PASSPHRASE] [--priority N] [--hidden]"
-    sdir=$(get_saved_networks_dir)
-    file="$sdir/${ssid}.conf"
+    validate_ssid "$ssid"
+    validate_secret "$psk"
+    file=$(saved_network_file "$ssid")
     if [ "$DRY_RUN" -eq 1 ]; then
         log "would save network $ssid (priority $OPT_PRIORITY)"
         return 0
@@ -381,11 +450,14 @@ cmd_saved_networks() {
         first=1
         for f in "$sdir"/*.conf; do
             [ -f "$f" ] || continue
-            s_ssid=$(grep '^ssid' "$f" | cut -d'=' -f2- | tr -d ' "')
-            s_prio=$(grep '^priority' "$f" | cut -d'=' -f2- | tr -d ' "')
-            s_hid=$(grep '^hidden' "$f" | cut -d'=' -f2- | tr -d ' "')
+            s_ssid=$(conf_value ssid "$f")
+            s_prio=$(conf_value priority "$f")
+            s_hid=$(conf_value hidden "$f")
+            case "$s_prio" in ''|*[!0-9]*) s_prio=10 ;; esac
+            case "$s_hid" in 0|1) ;; *) s_hid=0 ;; esac
             [ "$first" -eq 0 ] && printf ',\n'
-            printf '  {"ssid": "%s", "priority": %d, "hidden": %d}' "$s_ssid" "${s_prio:-10}" "${s_hid:-0}"
+            printf '  {"ssid": "%s", "priority": %d, "hidden": %d}' \
+                "$(json_escape "$s_ssid")" "$s_prio" "$s_hid"
             first=0
         done
         printf '\n]\n'
@@ -396,10 +468,12 @@ cmd_saved_networks() {
     found=0
     for f in "$sdir"/*.conf; do
         [ -f "$f" ] || continue
-        s_ssid=$(grep '^ssid' "$f" | cut -d'=' -f2- | tr -d ' "')
-        s_prio=$(grep '^priority' "$f" | cut -d'=' -f2- | tr -d ' "')
-        s_hid=$(grep '^hidden' "$f" | cut -d'=' -f2- | tr -d ' "')
-        echo "  - $s_ssid (Priority: ${s_prio:-10}, Hidden: ${s_hid:-0})"
+        s_ssid=$(conf_value ssid "$f")
+        s_prio=$(conf_value priority "$f")
+        s_hid=$(conf_value hidden "$f")
+        case "$s_prio" in ''|*[!0-9]*) s_prio=10 ;; esac
+        case "$s_hid" in 0|1) ;; *) s_hid=0 ;; esac
+        echo "  - $s_ssid (Priority: $s_prio, Hidden: $s_hid)"
         found=1
     done
     [ "$found" -eq 0 ] && echo "  (no saved networks configured)"
@@ -408,10 +482,19 @@ cmd_saved_networks() {
 cmd_forget_network() {
     ssid=${1:-}
     [ -n "$ssid" ] || die "usage: forget-network SSID"
+    validate_ssid "$ssid"
     sdir=$(get_saved_networks_dir)
-    file="$sdir/${ssid}.conf"
-    if [ -f "$file" ]; then
-        rm -f "$file"
+    removed=0
+    # Match the SSID stored inside each file instead of constructing a path
+    # from the user-supplied value. This removes legacy files too, without
+    # allowing a crafted SSID to delete anything outside saved-networks.d.
+    for f in "$sdir"/*.conf; do
+        [ -f "$f" ] || continue
+        [ "$(conf_value ssid "$f")" = "$ssid" ] || continue
+        rm -f "$f"
+        removed=1
+    done
+    if [ "$removed" -eq 1 ]; then
         log "forgot network $ssid"
     else
         die "network $ssid not found in saved networks"
@@ -530,32 +613,62 @@ cmd_set_metered() {
     val="false"
     [ "$state" = "yes" ] && val="true"
     section_set_key "interface $iface" metered "$val"
-    log "metered setting for $iface set to $val"
+    if [ -e /var/service/NetworkManager ] || [ -L /var/service/NetworkManager ]; then
+        if command -v nmcli >/dev/null 2>&1; then
+            while IFS=: read -r conn dev rest; do
+                [ "$dev" = "$iface" ] || continue
+                nmcli connection modify "$conn" connection.metered "$val" 2>/dev/null || true
+            done <<EOF
+$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null || true)
+EOF
+            log "metered setting for $iface set to $val (NetworkManager)"
+            return 0
+        fi
+        warn "NetworkManager is active but nmcli is missing; stored metered=$val without applying it"
+        return 0
+    fi
+    warn "stored metered=$val, but the dhcpcd/network backend does not consume this setting"
 }
 
 cmd_dns_leak_test() {
     resolv="/etc/resolv.conf"
     [ -r "$resolv" ] || die "cannot read $resolv"
     dns_servers=$(awk '/^nameserver/ { print $2 }' "$resolv")
-    leaks="false"
+    # This command does not send a labelled query or inspect resolver egress.
+    # Reporting PASS from the configured list alone is a false assurance, so
+    # an untested run says so and exits 2 (unknown). The mock exists for tests.
+    tested=false
+    leaks=null
     if [ -n "${GRINTION_DNS_LEAK_MOCK:-}" ]; then
-        leaks="$GRINTION_DNS_LEAK_MOCK"
+        case "$GRINTION_DNS_LEAK_MOCK" in
+            true|false) tested=true; leaks="$GRINTION_DNS_LEAK_MOCK" ;;
+            *) die "GRINTION_DNS_LEAK_MOCK must be true or false" ;;
+        esac
     fi
 
     if [ "$OUTPUT_JSON" -eq 1 ]; then
-        printf '{\n  "dns_leak_detected": %s,\n  "configured_resolvers": [%s]\n}\n' \
+        printf '{\n  "tested": %s,\n  "dns_leak_detected": %s,\n  "configured_resolvers": [%s]\n}\n' \
+            "$tested" \
             "$leaks" \
             "$(echo "$dns_servers" | sed 's/.*/"&"/' | paste -sd, -)"
     else
         echo "Grintion DNS Leak Analysis:"
         echo "  Configured resolvers:"
         for s in $dns_servers; do echo "    - $s"; done
-        if [ "$leaks" = "true" ]; then
+        if [ "$tested" = "false" ]; then
+            echo "  [NOT TESTED] This command does not yet measure DNS egress."
+            echo "  It lists the configured resolvers only; performance or leakage must be verified externally."
+        elif [ "$leaks" = "true" ]; then
             echo "  [FAIL] DNS queries leaking to unconfigured resolvers!"
         else
-            echo "  [PASS] No DNS leakage detected; all queries route via configured nameservers"
+            echo "  [PASS] Mock result: no DNS leakage reported"
         fi
     fi
+    if [ "$tested" = "false" ]; then
+        return 2
+    fi
+    [ "$leaks" = "true" ] && return 1
+    return 0
 }
 
 cmd_profile() {
@@ -578,12 +691,16 @@ cmd_profile() {
         save)
             name=${2:-}
             [ -n "$name" ] || die "usage: profile save NAME"
+            safe_profile_name "$name" \
+                || die "invalid profile name '$name' (use letters, digits, dot, underscore or hyphen)"
             cp -f "$CONFIG" "$pdir/network-${name}.conf"
             log "saved current network configuration as profile '$name'"
             ;;
         apply)
             name=${2:-}
             [ -n "$name" ] || die "usage: profile apply NAME"
+            safe_profile_name "$name" \
+                || die "invalid profile name '$name' (use letters, digits, dot, underscore or hyphen)"
             target="$pdir/network-${name}.conf"
             [ -f "$target" ] || die "profile '$name' does not exist"
             cp -f "$target" "$CONFIG"

@@ -9,9 +9,9 @@ Grintion-OS supports four system security profiles managed via `grintion-securit
 | Profile | Target Environment | Firewall Policy | AppArmor Mode | USB Policy | Network | Audit Trail |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`workstation`** | Desktop / Workstation | Drop unsolicited inbound | Enforce shipped daemon profiles | Allowed | Enabled | Enabled (`auditd`) |
-| **`server`** | Hardened Headless Server | Strict inbound drop; no service ports opened by default | Enforce all | Data-block enabled | Enabled | Enabled (`auditd`) |
-| **`kiosk`** | Display / Single-app Kiosk | Strict inbound drop | Enforce all | Data-block enabled | Enabled | Enabled (`auditd`) |
-| **`air-gapped`** | Offline / Classified | Drop all network traffic | Enforce all | Data-block enabled | Disabled (interfaces held down, radios blocked) | Enabled (`auditd`) |
+| **`server`** | Hardened Headless Server | Strict inbound drop; no service ports opened by default | Enforce all | New devices unauthorized (no mass-storage enforcement) | Enabled | Enabled (`auditd`) |
+| **`kiosk`** | Display / Single-app Kiosk | Strict inbound drop | Enforce all | New devices unauthorized (no mass-storage enforcement) | Enabled | Enabled (`auditd`) |
+| **`air-gapped`** | Offline / Classified | Drop all network traffic | Enforce all | New devices unauthorized (no mass-storage enforcement) | Disabled (interfaces held down, radios blocked) | Enabled (`auditd`) |
 
 The security profile can be chosen during installation via `grintion-install --security-profile <PROF>` and inspected at any time with `grintion-security status` or `grintion-security-report`.
 
@@ -126,8 +126,8 @@ same package, and `cmp` is required for `zcmp`.
 
 ## 7. USB & Thunderbolt Protection (`grintion-usb`)
 
-- Manages USBGuard daemon (`/etc/sv/usbguard/run`) and policies (`/etc/usbguard/rules.conf`).
-- Provides USB data-block mode (`grintion-usb block-data`): blocks mass storage and untrusted USB data devices while permitting keyboards and mice.
+- USBGuard is **not enabled by default and ships no policy**. The tracked service and rules file are placeholders for the pending USBGuard work.
+- `grintion-usb block-data` sets root-hub `authorized_default=0`, so devices attached from then on start unauthorized. It does **not** revoke an already-connected mass-storage device, does not distinguish HID from storage, and is not a class-based USBGuard policy. The status output and the security profile text say so; do not treat this flag as mass-storage blocking.
 - Supports manual device authorization and revocation (`grintion-usb authorize <DEV>`).
 
 ## 8. Secrets Vault & Trust Store (`grintion-vault`)

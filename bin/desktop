@@ -12,6 +12,7 @@ export LC_ALL=C
 TARGET_ROOT="/"
 NO_CONFIRM=0
 SKIP_DRIVERS=0
+UNINSTALL_FORCE=0
 CHOSEN_DM=""
 PROFILE_DIR="${GRINTION_DESKTOP_PROFILE_DIR:-/etc/grintion/desktops.d}"
 LIST_JSON=0
@@ -1422,7 +1423,7 @@ EOF
 
 cmd_uninstall() {
     local target_de="${1:-}"
-    [ -n "$target_de" ] || die "usage: grintion-desktop uninstall <desktop>"
+    [ -n "$target_de" ] || die "usage: grintion-desktop uninstall <desktop> [--force]"
     [ "$(id -u)" -eq 0 ] || die "Desktop removal requires root privileges"
 
     local profile_dir
@@ -1434,19 +1435,75 @@ cmd_uninstall() {
         root_flag=("--root" "$TARGET_ROOT")
     fi
 
-    log "Removing $NAME packages"
-    if command -v pacman >/dev/null 2>&1; then
-        pacman "${root_flag[@]}" -Rns --noconfirm ${PACKAGES} || warn "pacman reported warnings"
-    elif command -v garb >/dev/null 2>&1; then
-        garb "${root_flag[@]}" remove --force ${PACKAGES} || warn "garb reported warnings"
-    else
-        die "Neither pacman nor garb package manager found"
+    # Detect another installed desktop before choosing what to remove. If one
+    # remains, its display-manager packages are shared and must not be removed.
+    local other_desktop=0
+    for session_bin in startxfce4 startplasma-wayland startplasma-x11 startlxqt sway i3; do
+        if [ -x "$TARGET_ROOT/usr/bin/$session_bin" ]; then
+            other_desktop=1
+            break
+        fi
+    done
+
+    # These packages belong to the base system or are shared by several
+    # desktops. Passing them to `pacman -Rns` could remove mount, firmware,
+    # networking or the audio stack from a machine that still needs them.
+    local -a protected_packages=(util-linux linux-firmware wireless-regdb
+        networkmanager polkit pipewire pipewire-pulse pipewire-alsa
+        wireplumber alsa-ucm-conf sof-firmware xorg-server xorg-xinit dbus seatd)
+    if [ "$other_desktop" -eq 1 ]; then
+        # shellcheck disable=SC2206
+        protected_packages+=(${DM:-})
+    fi
+    local -a remove_packages=() kept_packages=()
+    local pkg keep protected
+    for pkg in ${PACKAGES}; do
+        keep=0
+        for protected in "${protected_packages[@]}"; do
+            if [ "$pkg" = "$protected" ]; then
+                keep=1
+                break
+            fi
+        done
+        if [ "$keep" -eq 1 ] && [ "$UNINSTALL_FORCE" -eq 0 ]; then
+            kept_packages+=("$pkg")
+        else
+            remove_packages+=("$pkg")
+        fi
+    done
+    if [ "${#kept_packages[@]}" -gt 0 ]; then
+        warn "keeping shared/base packages: ${kept_packages[*]}"
+        warn "use --force only if you intend to remove the base system dependency"
     fi
 
-    rm -f "$TARGET_ROOT/var/service/display-manager" "$TARGET_ROOT/etc/grintion/display-manager"
+    if [ "${#remove_packages[@]}" -gt 0 ]; then
+        log "Removing $NAME packages"
+        if command -v pacman >/dev/null 2>&1; then
+            # A failed transaction leaves the profile uninstalled. Do not
+            # remove the display-manager link or session files in that state.
+            pacman "${root_flag[@]}" -Rns --noconfirm "${remove_packages[@]}" \
+                || die "package removal failed; $NAME files and services were left unchanged"
+        elif command -v garb >/dev/null 2>&1; then
+            garb "${root_flag[@]}" remove --force "${remove_packages[@]}" \
+                || die "package removal failed; $NAME files and services were left unchanged"
+        else
+            die "Neither pacman nor garb package manager found"
+        fi
+    else
+        log "No removable packages for $NAME; base packages were kept"
+    fi
+
+    # Keep the display manager when another supported desktop is still
+    # installed. Removing it for all desktops would leave the other session
+    # without a greeter.
+    if [ "$other_desktop" -eq 1 ]; then
+        warn "another desktop is still installed; keeping the display-manager service"
+    else
+        rm -f "$TARGET_ROOT/var/service/display-manager" "$TARGET_ROOT/etc/grintion/display-manager"
+    fi
     # Removing the package also leaves a dangling NetworkManager link. Restore
     # the small dhcpcd service so the machine still has networking afterwards.
-    if [ ! -x "$TARGET_ROOT/usr/bin/NetworkManager" ]; then
+    if [ "$other_desktop" -eq 0 ] && [ ! -x "$TARGET_ROOT/usr/bin/NetworkManager" ]; then
         rm -f "$TARGET_ROOT/var/service/NetworkManager"
         mkdir -p "$TARGET_ROOT/var/service"
         ln -sfn "/etc/sv/network" "$TARGET_ROOT/var/service/network"
@@ -1489,6 +1546,8 @@ while [ $# -gt 0 ]; do
             SKIP_DRIVERS=1; shift ;;
         -y|--noconfirm)
             NO_CONFIRM=1; shift ;;
+        -f|--force)
+            UNINSTALL_FORCE=1; shift ;;
         -h|--help)
             usage; exit 0 ;;
         *)

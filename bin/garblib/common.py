@@ -9,7 +9,23 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 
-VERSION = "0.10.1"
+def _distro_version() -> str:
+    """Use the distribution version so diagnostics and journals agree."""
+    candidates = [
+        Path(__file__).resolve().parents[2] / "VERSION",
+        Path("/etc/grintion/version"),
+    ]
+    for candidate in candidates:
+        try:
+            value = candidate.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return "0.23.2"
+
+
+VERSION = _distro_version()
 SCHEMA = 1
 DEFAULT_DB = "var/lib/garb/db.json"
 DEFAULT_REPOS = "etc/garb/repos.d"

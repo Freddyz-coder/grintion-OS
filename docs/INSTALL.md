@@ -1,6 +1,6 @@
 # Installing Grintion-OS
 
-Grintion-OS 0.23.1 installs from the live ISO to a target disk or existing
+Grintion-OS 0.23.2 installs from the live ISO to a target disk or existing
 partitions. The installer supports automatic whole-disk partitioning or custom
 pre-existing partitions (`--custom`), multi-filesystem roots (ext4, Btrfs, XFS,
 F2FS), LUKS2 encryption for root and `/home`, swap partitions and root swapfiles,
@@ -30,8 +30,8 @@ shim. (After installation, user-owned Secure Boot can be enabled via MOK enrollm
 
 The boot menu offers two entries:
 
-- **Grintion-OS 0.23.1 (live, RAM)** - normal live boot.
-- **Grintion-OS 0.23.1 (recovery shell)** - drops to `/bin/sh` before runit.
+- **Grintion-OS 0.23.2 (live, RAM)** - normal live boot.
+- **Grintion-OS 0.23.2 (recovery shell)** - drops to `/bin/sh` before runit.
 
 The live session logs in as `root` with no password. This is intentional for a
 live medium: anyone with console access has root. Do not expose a live system to
@@ -143,17 +143,18 @@ Launch the interactive guided terminal UI installer:
 grintion-install --tui
 ```
 
-The wizard walks through:
-1. Target disk selection
-2. Partitioning mode (Whole disk auto-partitioning or Custom pre-existing partitions)
-3. Root filesystem (`ext4`, `btrfs`, `xfs`, `f2fs`)
-4. Encryption (Root LUKS2 and optional dedicated encrypted `/home`)
-5. Swap configuration (Swap partition or root swapfile)
-6. Optional recovery partition
-7. Desktop environment selection (`none`, `xfce`, `kde`, `sway`, `lxqt`, `i3`)
-8. Kernel flavor (`lts`, `hwe`, `dkms`)
-9. Hostname and user account credentials
-9. Confirmation screen with automatic SMART health preflight and summary review
+The wizard walks through eight prompts:
+1. Partitioning mode (whole-disk automatic or custom pre-existing partitions)
+2. Root filesystem (`ext4`, `btrfs`, `xfs`, `f2fs`)
+3. Encryption (root LUKS2 and optional dedicated encrypted `/home`)
+4. Swap configuration (swap partition or root swapfile)
+5. Desktop environment selection (`none`, `xfce`, `kde`, `sway`, `lxqt`, `i3`)
+6. Kernel flavor (`lts`, `hwe`, `dkms`)
+7. Hostname
+8. Administrative username
+
+The wizard does not prompt for recovery, separate-home, security-profile or a
+confirmation screen; use the corresponding command-line flags for those.
 
 ### Custom Partitioning
 
@@ -180,17 +181,18 @@ Supported root filesystems:
 - `xfs`: High performance and scalability.
 - `f2fs`: Flash-friendly filesystem for solid-state storage.
 
-For dedicated `/home` on non-Btrfs filesystems or dedicated partitions:
+For dedicated `/home` on non-Btrfs filesystems:
 ```sh
 grintion-install --disk /dev/vda --home-size 20480 --encrypt-home ...
 ```
-With `--encrypt-home`, the home container is formatted with LUKS2 and unlocked automatically at boot using a secure keyfile stored on the encrypted root filesystem (`/etc/grintion/home.key`).
+With `--encrypt-home`, the new home partition is formatted with LUKS2 and unlocked automatically at boot using a secure keyfile stored on the encrypted root filesystem (`/etc/grintion/home.key`). `--encrypt-home` requires a separate home partition and is rejected on Btrfs, where `@home` shares the pool.
 
 To reuse an existing `/home` partition without reformatting it:
 ```sh
 grintion-install --custom --root-part /dev/vda2 --esp-part /dev/vda1 \
     --home-part /dev/vda4 --keep-home ...
 ```
+`--keep-home` requires an explicit existing home partition. It cannot be combined with `--encrypt-home`: formatting the existing partition as LUKS2 would destroy the contents that `--keep-home` promises to preserve.
 
 ### Swap Partition vs Swap File
 
@@ -199,7 +201,7 @@ grintion-install --custom --root-part /dev/vda2 --esp-part /dev/vda1 \
 
 ### Dual-Boot Detection
 
-During installation, `grintion-install` automatically probes all partitions for existing operating systems (Windows Boot Manager, other Linux distributions). When found, corresponding chainload entries are generated in Limine configuration (`/boot/efi/limine.conf`), preserving boot access to existing systems.
+During installation, `grintion-install` probes for Windows Boot Manager on the target ESP and other FAT partitions. When found, a chainload entry is generated in the Limine configuration (`/boot/efi/limine.conf`). Detection of other Linux distributions and their bootloaders is not implemented yet; their firmware boot entries are left untouched, but no Linux chainload entry is generated.
 
 ### Removable / USB Install
 
@@ -214,10 +216,10 @@ In removable mode, the installer deploys the UEFI fallback loader (`EFI/BOOT/BOO
 ### Recovery Partition
 
 ```sh
-grintion-install --disk /dev/vda --recovery-partition --recovery-size 2048 ...
+grintion-install --disk /dev/vda --recovery-partition --recovery-size 1024 ...
 ```
 
-Provisions a dedicated read-only recovery partition containing a rescue kernel and initramfs, accessible via a recovery boot menu entry in Limine.
+Reserves a `GRINTION_RECOVERY` partition and adds a Limine entry that carries `grintion.recovery=1`; the normal `(recovery)` entry also carries the marker since 0.23.2. The recovery partition is **not yet formatted or populated with a standalone kernel/initramfs**, so it is reserved space, not an independent rescue environment. The installed initramfs can open a shell when a marked entry fails to boot.
 
 ### Dry-run and Answer Files
 
@@ -240,9 +242,9 @@ Useful flags:
 | `--esp-part DEV` | Target EFI system partition for custom installation. |
 | `--swap-part DEV` | Target swap partition for custom installation. |
 | `--home-part DEV` | Target `/home` partition for custom installation. |
-| `--home-size MIB` | Allocate a separate `/home` partition (whole-disk mode). |
-| `--encrypt-home` | Encrypt `/home` partition with LUKS2 keyfile at `/etc/grintion/home.key`. |
-| `--keep-home` | Preserve existing `/home` directory contents across reinstallation. |
+| `--home-size MIB` | Allocate a separate `/home` partition (whole-disk mode, ext4/xfs/f2fs; rejected on Btrfs). |
+| `--encrypt-home` | Encrypt a new separate `/home` partition with LUKS2 keyfile at `/etc/grintion/home.key`. Requires a separate home partition; cannot be combined with `--keep-home`. |
+| `--keep-home` | Preserve an existing separate home partition supplied with `--custom --home-part DEVICE`; no reformat. |
 | `--swap-size MIB` | Add a swap partition at the end of the disk. Encrypted when `--encrypt` is set. |
 | `--swap-file MIB` | Create a swap file on the root filesystem (nodatacow on Btrfs). |
 | `--encrypt` | Encrypt the root partition with LUKS2 (aes-xts-plain64, argon2id). |
@@ -251,8 +253,8 @@ Useful flags:
 | `--separate-home` | Put `/home` on Btrfs `@home` subvolume (requires `--filesystem btrfs`). |
 | `--secure-erase` | Securely erase the target disk with `blkdiscard` or zero-fill prior to partitioning. |
 | `--removable`, `--usb` | Install in removable/USB mode without updating UEFI NVRAM entries. |
-| `--recovery-partition` | Provision a dedicated rescue/recovery partition. |
-| `--recovery-size MIB` | Size of recovery partition (default: 2048 MiB). |
+| `--recovery-partition` | Reserve a recovery partition and add a marked `grintion.recovery=1` boot entry (partition population is pending). |
+| `--recovery-size MIB` | Size of recovery partition (default: 1024 MiB; minimum: 512 MiB). |
 | `--desktop ENV` | Pre-install a desktop environment (`xfce`, `kde`, `sway`, `lxqt`, `i3`). GNOME is rejected because it requires systemd. |
 | `--kernel FLAVOR` | Kernel flavor: `lts` (default source-built 6.12), `hwe` (Arch current kernel + headers), or `dkms` (HWE + matching headers + DKMS). |
 | `--dry-run` | Validate arguments, tools and the disk, then emit plan and exit. |

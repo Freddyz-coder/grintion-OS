@@ -227,11 +227,18 @@ def cmd_enable(args: argparse.Namespace) -> int:
             return 1
         if not args.dry_run:
             link.unlink()
+    # A staged target must see a target-absolute link. Calling resolve() under
+    # GRINTION_ROOT=/mnt produces /mnt/etc/sv/NAME, which dangles at boot.
+    target = (
+        Path(f"/etc/sv/{args.name}")
+        if os.environ.get("GRINTION_ROOT", "").rstrip("/")
+        else directory.resolve()
+    )
     if args.dry_run:
-        print(f"would link {link} -> {directory.resolve()}")
+        print(f"would link {link} -> {target}")
         return 0
     enabled_dir().mkdir(parents=True, exist_ok=True)
-    link.symlink_to(directory.resolve())
+    link.symlink_to(target)
     if args.json:
         print(json.dumps({"schema": 1, "service": args.name, "enabled": True}, indent=2))
     else:
@@ -359,10 +366,14 @@ def cmd_health(args: argparse.Namespace) -> int:
     }
     if args.json:
         print(json.dumps(payload, indent=2))
+        if not sv_available():
+            return 2 if entries else 0
         return 0 if not failures else 1
     if not sv_available():
         print("sv is not available; cannot determine service health")
-        return 0
+        # An uninspectable system is not healthy. Keep 0 only when there is
+        # nothing enabled to check.
+        return 2 if entries else 0
     print(f"checked {len(entries)} enabled services, {len(failures)} not running")
     for entry in failures:
         print(f"  FAIL {entry['name']}: {entry['state']}")

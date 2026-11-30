@@ -174,6 +174,7 @@ def cmd_check(db_path: Path, paths: list[Path]) -> tuple[int, dict]:
     mode_changed: list[str] = []
     privilege_changed: list[str] = []
     size_changed: list[str] = []
+    owner_changed: list[str] = []
 
     for path, meta in current.items():
         previous = entries.get(path)
@@ -187,6 +188,12 @@ def cmd_check(db_path: Path, paths: list[Path]) -> tuple[int, dict]:
             modified.append(path)
         if meta.get("size") != previous.get("size"):
             size_changed.append(path)
+        # Ownership is recorded in the baseline precisely so a chown is not
+        # invisible when the content hash and mode are unchanged.
+        if previous.get("uid") is not None and meta.get("uid") != previous.get("uid"):
+            owner_changed.append(path)
+        if previous.get("gid") is not None and meta.get("gid") != previous.get("gid"):
+            owner_changed.append(path)
         expected_mode = mode_bits(previous.get("mode"))
         actual_mode = mode_bits(meta.get("mode"))
         if expected_mode is not None and actual_mode is not None:
@@ -200,7 +207,8 @@ def cmd_check(db_path: Path, paths: list[Path]) -> tuple[int, dict]:
             removed.append(path)
 
     changed = bool(
-        added or removed or modified or mode_changed or privilege_changed or size_changed
+        added or removed or modified or mode_changed or privilege_changed
+        or size_changed or owner_changed
     )
     report = {
         "status": "tampered" if changed else "clean",
@@ -209,6 +217,7 @@ def cmd_check(db_path: Path, paths: list[Path]) -> tuple[int, dict]:
         "modified": sorted(modified),
         "mode_changed": sorted(mode_changed),
         "privilege_changed": sorted(set(privilege_changed)),
+        "owner_changed": sorted(set(owner_changed)),
         "size_changed": sorted(size_changed),
         "total_monitored": len(current),
     }
@@ -256,6 +265,8 @@ def main() -> int:
                     print(f"  [MODE]     {path}")
                 for path in report.get("privilege_changed", []):
                     print(f"  [PRIVILEGE]{path}")
+                for path in report.get("owner_changed", []):
+                    print(f"  [OWNER]    {path}")
                 for path in report.get("added", []):
                     print(f"  [ADDED]    {path}")
                 for path in report.get("removed", []):

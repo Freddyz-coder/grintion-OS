@@ -539,8 +539,11 @@ if [ ! -f /etc/grintion/live ] && [ "$FORCE" -ne 1 ] && [ "$DRY_RUN" -ne 1 ]; th
     die "this does not look like the live image; use --force to override"
 fi
 
-if secure_boot_enabled && [ "$FORCE" -ne 1 ]; then
+if secure_boot_enabled && [ "$FORCE" -ne 1 ] && [ "$DRY_RUN" -ne 1 ]; then
     die "Secure Boot is enabled. Grintion-OS does not ship a signed boot chain, so the installed system would not boot. Disable Secure Boot in firmware, or rerun with --force only if you will provide your own signed bootloader."
+fi
+if secure_boot_enabled && [ "$DRY_RUN" -eq 1 ]; then
+    warn "Secure Boot is enabled; a real install would refuse without --force"
 fi
 
 # Architecture policy: the release image is x86_64. A CPU without long mode
@@ -681,12 +684,60 @@ esac
 case "$HOME_SIZE_MIB" in
     ''|*[!0-9]*) die "invalid --home-size: $HOME_SIZE_MIB" ;;
 esac
+case "$RECOVERY_SIZE_MIB" in
+    ''|*[!0-9]*) die "invalid --recovery-size: $RECOVERY_SIZE_MIB" ;;
+esac
+if [ "$RECOVERY_PARTITION" -eq 1 ] && [ "$RECOVERY_SIZE_MIB" -lt 512 ]; then
+    die "--recovery-size must be at least 512 MiB"
+fi
+if [ "$FILESYSTEM" = "btrfs" ] && [ "$HOME_SIZE_MIB" -gt 0 ]; then
+    die "--home-size is not supported on Btrfs: @home is a subvolume in the same pool and has no independent size. Use --separate-home without --home-size."
+fi
+
+# --keep-home only preserves a filesystem that this install does not format.
+# In automatic mode the home lives in the freshly formatted root (or a new
+# Btrfs @home subvolume), so silently proceeding would destroy the data the
+# user asked to keep.
+if [ "$KEEP_HOME" -eq 1 ]; then
+    if [ "$CUSTOM_PARTITIONS" -ne 1 ] || [ -z "$HOME_PART_SPEC" ]; then
+        die "--keep-home requires an existing separate home partition: use --custom --home-part DEVICE (automatic layouts format the home filesystem)"
+    fi
+fi
+
+# --encrypt-home needs a home device to encrypt. Requiring it up front avoids
+# accepting the option and then silently ignoring it.
+if [ "$ENCRYPT_HOME" -eq 1 ]; then
+    if [ "$CUSTOM_PARTITIONS" -eq 1 ]; then
+        [ -n "$HOME_PART_SPEC" ] \
+            || die "--encrypt-home requires a separate home partition: use --custom --home-part DEVICE"
+    elif [ "$SEPARATE_HOME" -ne 1 ] || [ "$FILESYSTEM" = "btrfs" ]; then
+        die "--encrypt-home requires a separate home partition: use --separate-home with ext4/xfs/f2fs, or --custom --home-part DEVICE"
+    fi
+fi
+
+# Encrypting an existing partition means formatting it, which destroys the
+# contents that --keep-home promises to preserve. Refuse the contradictory
+# combination before anything is written; a migration must be explicit.
+if [ "$KEEP_HOME" -eq 1 ] && [ "$ENCRYPT_HOME" -eq 1 ]; then
+    die "--keep-home and --encrypt-home cannot be combined: encrypting the existing home would reformat it and destroy its contents. Preserve it as-is or install an encrypted home without --keep-home."
+fi
+
 if [ "$SWAP_SIZE_MIB" -gt 0 ]; then
     USE_SWAP_PART=1
 fi
 DISK_MIB=$((DISK_SIZE / 1048576))
-if [ "$CUSTOM_PARTITIONS" -eq 0 ] && [ "$SWAP_SIZE_MIB" -gt 0 ] && [ "$SWAP_SIZE_MIB" -gt "$((DISK_MIB - 1024))" ]; then
-    die "--swap-size must leave at least 1 GiB for the ESP and root"
+if [ "$CUSTOM_PARTITIONS" -eq 0 ]; then
+    # Validate the complete layout before parted writes a disk label. The old
+    # checks looked at swap alone, so a large home/recovery request could make
+    # the root partition zero or negative after the disk was already relabeled.
+    LAYOUT_MIB=$((ESP_SIZE_MIB + 1024 + SWAP_SIZE_MIB))
+    [ "$RECOVERY_PARTITION" -eq 1 ] && LAYOUT_MIB=$((LAYOUT_MIB + RECOVERY_SIZE_MIB))
+    if [ "$SEPARATE_HOME" -eq 1 ] && [ "$FILESYSTEM" != "btrfs" ]; then
+        LAYOUT_MIB=$((LAYOUT_MIB + ${HOME_SIZE_MIB:-2048}))
+    fi
+    if [ "$LAYOUT_MIB" -gt "$DISK_MIB" ]; then
+        die "disk layout needs ${LAYOUT_MIB} MiB but $DISK has only ${DISK_MIB} MiB; reduce --swap-size, --home-size or --recovery-size"
+    fi
 fi
 
 if [ "$SKIP_SMART" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && command -v smartctl >/dev/null 2>&1; then
@@ -1645,7 +1696,7 @@ interface_branding: Grintion-OS $VERSION
 /Grintion-OS $VERSION (recovery)
     protocol: linux
     kernel_path: boot():/EFI/grintion/vmlinuz-grintion
-    cmdline: $ROOT_CMDLINE single $CONSOLE_ARGS grintion.serial=1
+    cmdline: $ROOT_CMDLINE single grintion.recovery=1 $CONSOLE_ARGS grintion.serial=1
     module_path: boot():/EFI/grintion/initramfs-install.img
 EOF
 

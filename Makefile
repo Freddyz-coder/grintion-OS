@@ -37,7 +37,7 @@ help:
 	@echo "  make test-install-uefi install under UEFI/OVMF and reboot from it"
 	@echo "  make test-persist      create encrypted persistence, reboot and verify it"
 	@echo "  make audit-release     independently audit the built ISO and its initramfs"
-	@echo "  make test-all          check + boot + install + persistence tests"
+	@echo "  make test-all          check + boot + install + persistence (display, network and UEFI install are separate targets)"
 	@echo "  make packages          build the local demo repository"
 	@echo "  make clean             remove build/work and generated output"
 	@echo "  make distclean         also remove downloaded sources and caches"

@@ -310,7 +310,10 @@ def test_grintion_audit_sbom_and_scan(tmp_path: Path) -> None:
     assert r3.returncode == 0
     prov = json.loads(r3.stdout)
     assert prov["package"] == "openssl"
-    assert prov["signature_verified"] is True
+    # Provenance is only claimed when it was recorded at install time. A bare
+    # database entry must not be reported as an official verified signature.
+    assert prov["signature_verified"] is None
+    assert prov["build_origin"] == "unknown"
 
     # Vulnerability scan against feed
     feed_file = tmp_path / "advisories.json"

@@ -20,9 +20,9 @@ grintion-doctor --fix      # safe, automated repair of common runtime/permission
 
 A read-only posture report covering Secure Boot, root account state, LUKS
 presence, nftables, non-loopback listeners, module signature enforcement,
-hardening sysctls, `pam_faillock`, AppArmor, auditd, AIDE, USBGuard, TPM
-presence, sudo I/O logging, repository configuration and the native package
-database.
+hardening sysctls, `pam_faillock`, AppArmor, auditd, AIDE, USBGuard installation
+state (not enforcement), TPM presence, sudo I/O logging, repository configuration
+and the native package database.
 
 ```sh
 grintion-security-report              # human-readable
@@ -33,7 +33,8 @@ grintion-security-report --strict     # exit 1 on any warning or failure
 The report is deliberately honest: a control that is not configured or active is
 reported as a warning, not as a pass. On an unhardened or minimal installation, expect
 warnings for unconfigured controls (e.g. unencrypted root or unenrolled MOK); after
-configuring LUKS2, AppArmor, auditd, AIDE and USBGuard, those controls report a pass.
+configuring LUKS2, AppArmor, auditd and AIDE, those controls report a pass.
+USBGuard is reported as installed-but-not-enforced until a real policy is shipped.
 
 ## `grintion-hwinfo`
 

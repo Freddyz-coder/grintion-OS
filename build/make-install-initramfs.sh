@@ -31,8 +31,15 @@ ln -sfn lib "$ROOT/usr/lib64"
 
 mkdir -p "$ROOT/usr/bin"
 install -D -m 0755 "$BUSYBOX" "$ROOT/usr/bin/busybox"
-for applet in sh mount umount switch_root findfs blkid cat mkdir ls ln mountpoint sleep mknod stty; do
+# The applet list is the command closure of init/install-init and
+# init/recovery.sh. `grep` decides whether recovery is allowed; poweroff and
+# reboot implement the fail-closed halt and the recovery instructions. Without
+# them a recovery boot panics instead of halting or opening a shell.
+for applet in sh mount umount switch_root findfs blkid cat mkdir ls ln mountpoint sleep mknod stty grep poweroff reboot; do
     ln -sfn busybox "$ROOT/usr/bin/$applet"
+done
+for applet in grep poweroff reboot; do
+    [ -L "$ROOT/usr/bin/$applet" ] || die "required initramfs applet is missing: $applet"
 done
 
 # e2fsck is kept for ext4 roots only; install-init checks the filesystem type

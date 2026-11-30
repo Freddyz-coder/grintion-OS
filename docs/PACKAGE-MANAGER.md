@@ -8,11 +8,12 @@ overlay, an installed disk, or a staging directory:
 garb --root /mnt install demo-hello
 ```
 
-Version 0.23.1 provides signed repository indexes, per-file SHA-256 verification,
-runtime dependency resolution, transactional installs, a transaction lock, a
-durable journal, package generations and rollback (`garb generations`), binary delta
-updates (`garb delta-create`/`delta-apply`), package holds/pins, downgrades, mirror
-ranking, and an fsck command.
+Version 0.23.2 provides signed repository indexes, per-file SHA-256 verification,
+runtime dependency resolution, per-package transactional installs, a transaction lock, a
+durable journal, package generations and **metadata** rollback (`garb generations`),
+binary delta updates (`garb delta-create`/`delta-apply`), enforced package pins and
+holds, downgrades, mirror ranking, and an fsck command. Generation rollback does not
+restore file contents; use a filesystem snapshot for that.
 
 ---
 
@@ -32,10 +33,10 @@ ranking, and an fsck command.
 | `garb info PACKAGE [--installed]` | Show package metadata; `--installed` refuses to fall back to repository data (pacman maps this to `-Qi`). |
 | `garb clean` | Remove cached repository indexes and downloads. Native backend only. Run `garb update` before the next install. |
 | `garb generations` | List historical system package generations. |
-| `garb rollback-generation ID` | Roll back system package state to a previous generation snapshot. |
+| `garb rollback-generation ID` | Restore the package database metadata to a previous generation. It removes files for packages added later, but does not restore old file contents; use `grintion-snapshot` for a real filesystem rollback. |
 | `garb hold [PACKAGE...]` | Hold packages to prevent automatic upgrades. |
 | `garb unhold [PACKAGE...]` | Remove hold on packages. |
-| `garb pin SPEC` | Pin package to specific version (e.g. `openssl=3.0.12`). |
+| `garb pin SPEC` | Pin a package to a version (e.g. `openssl=3.0.12`). `garb install` refuses a different version and `garb upgrade` skips the pinned package. |
 | `garb downgrade PKG VER` | Downgrade a package to a specific version. |
 | `garb mirror-rank` | Measure and rank repository mirror latencies. |
 | `garb delta-create --old A --new B --out D` | Create a binary delta patch between two package versions. |
@@ -45,7 +46,7 @@ ranking, and an fsck command.
 | `garb build GARBFILE [-o DIR]` | Build one package archive from a `Garbfile`. |
 | `garb repo-build SRCDIR OUTDIR` | Build every `SRCDIR/*/Garbfile` into `OUTDIR`. |
 | `garb repo-index DIR [--key KEY] [--valid-days DAYS] [--index-version N]` | Write `index.json` for the archives in `DIR`, optionally signing it. Indexes expire after 30 days by default. |
-| `garb keygen DIR` | Create an Ed25519 key pair (`private.pem`, `public.pem`). |
+| `garb keygen DIR [--force]` | Create an Ed25519 key pair (`private.pem`, `public.pem`). Refuses to overwrite an existing key without `--force`. |
 | `garb sign-index INDEX --key KEY` | Sign an existing `index.json`. |
 | `garb version` | Print the tool version. |
 
@@ -455,7 +456,7 @@ versioned package generations are Phase 3 and Phase 7 work in
 - No source builds, build scripts or maintainer scripts.
 - No sandbox: installation runs as root and writes directly to the target root.
 - No per-package signature. Trust is anchored in the repository index key.
-- No delta updates, version pinning, holds or downgrades.
+- Delta updates, version pinning, holds and downgrades are native-backend features; external pacman/apk backends do not implement them.
 - Indexes expire (30 days by default) and are refused after replay. A repository
   must be re-indexed and re-signed before the expiry window closes.
 - No automatic updates or background service.

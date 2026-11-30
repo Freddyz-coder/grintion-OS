@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from pathlib import Path
 
 
@@ -43,15 +44,40 @@ def safe_version_tuple(val: str) -> tuple:
     return tuple(parts)
 
 
+COMPARATOR_RE = re.compile(r"(<=|>=|==|!=|=|<|>)\s*([0-9A-Za-z.+:~_]+)")
+
+
 def is_version_vulnerable(installed_ver: str, condition: str) -> bool:
+    """Evaluate a documented advisory expression.
+
+    Supports the comparators <, <=, =, ==, !=, >, >= and space/comma-separated
+    ranges (for example `>=1.0 <2.0`). An unsupported or empty expression raises
+    ValueError so the scanner fails closed instead of reporting "not
+    vulnerable" for a rule it did not understand.
+    """
     cond = condition.strip()
-    if cond.startswith("<="):
-        return safe_version_tuple(installed_ver) <= safe_version_tuple(cond[2:].strip())
-    elif cond.startswith("<"):
-        return safe_version_tuple(installed_ver) < safe_version_tuple(cond[1:].strip())
-    elif cond.startswith("==") or cond.startswith("="):
-        return safe_version_tuple(installed_ver) == safe_version_tuple(cond.lstrip("=").strip())
-    return False
+    if not cond:
+        raise ValueError("empty vulnerability condition")
+    tokens = COMPARATOR_RE.findall(cond)
+    remainder = COMPARATOR_RE.sub("", cond).strip(" ,")
+    if not tokens or remainder:
+        raise ValueError(f"unsupported vulnerability condition: {condition!r}")
+    installed = safe_version_tuple(installed_ver)
+    for operator, target in tokens:
+        expected = safe_version_tuple(target)
+        if operator == "<" and not installed < expected:
+            return False
+        if operator == "<=" and not installed <= expected:
+            return False
+        if operator == ">" and not installed > expected:
+            return False
+        if operator == ">=" and not installed >= expected:
+            return False
+        if operator in ("=", "==") and installed != expected:
+            return False
+        if operator == "!=" and installed == expected:
+            return False
+    return True
 
 
 def generate_spdx_sbom(packages: dict[str, dict], filter_pkg: str | None = None) -> dict:
@@ -63,7 +89,7 @@ def generate_spdx_sbom(packages: dict[str, dict], filter_pkg: str | None = None)
         "documentNamespace": f"https://grintion.org/spdx/{int(time.time())}",
         "creationInfo": {
             "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "creators": ["Tool: grintion-audit-0.23.1", "Organization: Grintion-OS Project"],
+            "creators": ["Tool: grintion-audit-0.23.2", "Organization: Grintion-OS Project"],
         },
         "packages": [],
         "files": [],
@@ -104,15 +130,15 @@ def generate_cyclonedx_sbom(packages: dict[str, dict], filter_pkg: str | None = 
     doc = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
-        "serialNumber": f"urn:uuid:grintion-{int(time.time())}",
+        "serialNumber": f"urn:uuid:{uuid.uuid4()}",
         "version": 1,
         "metadata": {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "tools": [{"vendor": "Grintion-OS", "name": "grintion-audit", "version": "0.23.1"}],
+            "tools": [{"vendor": "Grintion-OS", "name": "grintion-audit", "version": "0.23.2"}],
             "component": {
                 "type": "operating-system",
                 "name": "Grintion-OS",
-                "version": "0.23.1",
+                "version": "0.23.2",
             },
         },
         "components": [],
@@ -121,6 +147,12 @@ def generate_cyclonedx_sbom(packages: dict[str, dict], filter_pkg: str | None = 
         if filter_pkg and name != filter_pkg:
             continue
         version = f"{data.get('version', '0')}-{data.get('release', 1)}"
+        license_name = data.get("license")
+        license_entry = (
+            {"license": {"id": license_name}}
+            if license_name
+            else {"license": {"name": "NOASSERTION"}}
+        )
         doc["components"].append({
             "type": "application",
             "name": name,
@@ -130,7 +162,7 @@ def generate_cyclonedx_sbom(packages: dict[str, dict], filter_pkg: str | None = 
                 "alg": "SHA-256",
                 "content": data.get("archive_sha256", "0" * 64),
             }],
-            "licenses": [{"license": {"id": data.get("license") or "MIT"}}],
+            "licenses": [license_entry],
         })
     return doc
 
@@ -139,15 +171,20 @@ def inspect_provenance(pkg_name: str, packages: dict[str, dict]) -> dict:
     if pkg_name not in packages:
         raise KeyError(f"package '{pkg_name}' is not installed in the garb database")
     data = packages[pkg_name]
+    signature_verified = data.get("signature_verified")
+    if not isinstance(signature_verified, bool):
+        signature_verified = None
     return {
         "package": pkg_name,
         "version": data.get("version", "0"),
         "release": data.get("release", 1),
-        "archive_sha256": data.get("archive_sha256", "N/A"),
+        "archive_sha256": data.get("archive_sha256", "unknown"),
         "installed_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(data.get("installed_at", 0))),
-        "build_origin": "Grintion Official Signed Repository",
-        "builder": "Grintion Reproducible Release Pipeline",
-        "signature_verified": True,
+        # Provenance is only reported when it was recorded at install time.
+        # A missing value means unknown, never "official and verified".
+        "build_origin": data.get("build_origin") or "unknown",
+        "builder": data.get("builder") or "unknown",
+        "signature_verified": signature_verified,
         "file_count": len(data.get("files", [])),
     }
 
@@ -250,7 +287,9 @@ def main() -> None:
                 print(f"Installed:    {info['installed_at']}")
                 print(f"Origin:       {info['build_origin']}")
                 print(f"Builder:      {info['builder']}")
-                print(f"Verified:     {'YES' if info['signature_verified'] else 'NO'}")
+                verified = info["signature_verified"]
+                verified_text = "UNKNOWN" if verified is None else ("YES" if verified else "NO")
+                print(f"Verified:     {verified_text}")
                 print(f"Tracked Files:{info['file_count']}")
                 print("=" * 60)
         except KeyError as e:
