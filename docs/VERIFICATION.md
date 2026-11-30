@@ -1,9 +1,60 @@
 # Verification
 
-This document records what was actually executed for Grintion-OS 0.23.1,
-0.23.0, 0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0, 0.19.0, 0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3,
-0.14.2, 0.14.1, 0.14.0, 0.13.1, 0.13.0, 0.12.1, 0.12.0 and the earlier work.
-It does not claim coverage of hardware or configurations that were not tested.
+This document records what was actually executed for Grintion-OS 0.23.2,
+0.23.1, 0.23.0, 0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0, 0.19.0,
+0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3, 0.14.2, 0.14.1, 0.14.0,
+0.13.1, 0.13.0, 0.12.1, 0.12.0 and the earlier work. It does not claim
+coverage of hardware or configurations that were not tested.
+
+## 0.23.2 audit remediation and release safety (2026-11-30)
+
+0.23.2 implements the Phase 0 safety fixes and localized correctness fixes
+from the repository audit. The installer refuses `--keep-home`/`--encrypt-home`
+combinations that would destroy an existing home, validates encryption and
+layout arguments before partitioning, and marks the normal recovery entry;
+desktop uninstall protects base packages and a shared display manager;
+`grintion-config user add` creates a complete account; the DNS leak test no
+longer reports a pass it did not perform; USB text no longer claims
+mass-storage enforcement that is absent; and package pins, scanner conditions,
+SBOM metadata, saved-network handling, integrity ownership checks, initramfs
+applets and boot-health fallback selection are repaired. The detailed changes
+are in [CHANGELOG.md](../CHANGELOG.md).
+
+The ISO was built from source commit `3263734` with the host-rootfs path and
+the staged Arch AppArmor parser (`GRINTION_APPARMOR_ROOT`). The pinned
+`make iso-pinned` path was not used for this release.
+
+### Release artifact
+
+| Artifact | Value |
+| --- | --- |
+| ISO | `output/grintion-os-x86_64.iso`, 152,936,448 bytes (146 MiB) |
+| SHA-256 | `399484fce4e2157e65ca4a439b4a8bdf7b20760f70d4247f130ee216a3ab3878` |
+| `BUILD-INFO` source commit | `3263734` |
+| Kernel | `6.12.114-grintion`, 13,530,112 bytes, SHA-256 `0928afb92a4712197f640a8650c54dd3fce80d77d935af48ef53e217a6c6d977` |
+| Live initramfs | 135,548,900 bytes, SHA-256 `c4b07ded665215fb9f0c2dae2797051c622625a3770641f30fb37e758eb0d69b`; `/etc/grintion/version` = `0.23.2`; 9,559 entries |
+| Installed initramfs | 5,979,492 bytes, SHA-256 `c2c2cedc06a76f9f27c521179b3228bb3eb69de29791ea7f93d67c4a97b4820a` |
+| Limine entries | `Grintion-OS 0.23.2 (live, RAM)` and `Grintion-OS 0.23.2 (recovery shell)` |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `./build/check.sh` | **336 passed**, 0 failures; shell syntax, shellcheck, Python compilation, documentation links, executable bits, tracked-binary hashes, host inputs and staged-rootfs checks passed |
+| `python3 -m pytest tests/ -q` | **336 passed** |
+| ISO checksum | `sha256sum -c grintion-os-x86_64.iso.sha256` passed from `output/` |
+| `bin/release-audit artifact` | **38 ok, 0 warn, 0 fail, 1 info**; checksum, `BUILD-INFO` commit `3263734`, kernel and initramfs hashes, 0.23.2 boot entries, 9,559 initramfs entries, 12 set-ID paths, no baked SSH host keys, 42 audit rules, 177 AppArmor files and the LUKS2 persistence path verified |
+| BIOS live boot | Passed on the final ISO: `6.12.114-grintion`, DHCP `10.0.2.15`, network service, `LIVE`, `FIREWALL_OK`, AppArmor profiles in enforce mode, `SUDO_OK`, `DOCTOR_RC=0`, `AUDIT_RC=0`, `FBCON_OK` and clean `poweroff` |
+| UEFI live boot | The same test passed with OVMF and `e1000` |
+| BIOS installer / installed reboot | Passed on the final ISO: install completed, the target booted from disk, login, DHCP `10.0.2.15`, `INSTALLED`, yescrypt shadow entry, seatd socket, udev control and `sudo` |
+| UEFI installer / installed reboot | The same test passed with OVMF and the installed disk |
+| Desktop package transactions | Not rerun end-to-end against live Arch mirrors. Desktop uninstall protection, account creation and boot-health fallback are covered by `tests/test_audit_fixes.py`; the existing QEMU desktop profiles remain historical |
+| Pinned rootfs (`make iso-pinned`) | Not used for this release; the host-rootfs path was used with the staged AppArmor parser |
+| Bare-metal installation / reboot | Not performed |
+| Independent third-party audit | Not performed; `grintion-release-audit` is an automated audit, not external review |
+
+No release signing key was available, so the release is unsigned; verify the
+SHA-256 before use.
 
 ## 0.23.1 desktop-install lock, sync and session fixes (2026-11-28)
 
