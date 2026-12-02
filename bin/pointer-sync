@@ -27,6 +27,36 @@ DEVICES = Path(os.environ.get("GRINTION_INPUT_DEVICES", "/proc/bus/input/devices
 RULES_DIR = Path(os.environ.get("GRINTION_UDEV_RULES_DIR", "/run/udev/rules.d"))
 RULE_NAME = "99-grintion-pointer-sync.rules"
 MARKER = Path(os.environ.get("GRINTION_POINTER_MARKER", "/run/grintion/absolute-pointer"))
+DMI_DIR = Path(os.environ.get("GRINTION_DMI_DIR", "/sys/class/dmi/id"))
+
+
+def has_vm_signature(dmi_dir: Path | None = None) -> bool:
+    """Return True only for a known virtual-machine DMI identity.
+
+    An ABS-only input device is also a legitimate single-touch touchscreen.
+    Suppressing relative mice based on that device alone broke real hardware;
+    the udev rule is only safe when the machine itself is a VM and the
+    hypervisor's absolute tablet is the likely duplicate pointer.
+    """
+    directory = dmi_dir or DMI_DIR
+    fields = []
+    for name in ("sys_vendor", "product_name", "board_vendor", "board_name"):
+        try:
+            fields.append((directory / name).read_text(encoding="utf-8", errors="replace").strip().lower())
+        except OSError:
+            fields.append("")
+    identity = " ".join(fields)
+    return any(
+        marker in identity
+        for marker in (
+            "qemu", "kvm", "virtualbox", "innotek", "vmware",
+            # Hyper-V reports "Microsoft Corporation Virtual Machine"; a
+            # physical Surface also reports "Microsoft Corporation", so the
+            # vendor alone must not count as a VM signature.
+            "virtual machine", "hyper-v", "xen", "bochs",
+            "parallels", "bhyve",
+        )
+    )
 
 
 def _has_nonzero_bits(line: str) -> bool:
@@ -49,7 +79,7 @@ def _has_nonzero_bits(line: str) -> bool:
     )
 
 
-def _is_vm_absolute_tablet(device: dict[str, object]) -> bool:
+def _is_vm_absolute_tablet(device: dict[str, object], vm_signature: bool | None = None) -> bool:
     """Return True when *device* looks like a VM absolute pointer tablet.
 
     Both QEMU's ``usb-tablet`` and VirtualBox's USB Tablet expose only
@@ -66,6 +96,10 @@ def _is_vm_absolute_tablet(device: dict[str, object]) -> bool:
     space-separated 32-bit hex words; the second-to-last word covers
     bits 32-63.
     """
+    if vm_signature is None:
+        vm_signature = has_vm_signature()
+    if not vm_signature:
+        return False
     if not device.get("abs"):
         return False
     # Relative-axis devices (normal mice) are never the tablet.
@@ -180,7 +214,8 @@ def main() -> int:
     # Use _is_vm_absolute_tablet() instead of bare d["abs"] to avoid treating
     # an internal touchpad (which also has ABS axes) as the VM tablet; touchpads
     # have ABS_MT_* bits (bit 47+) which _is_vm_absolute_tablet() rejects.
-    absolute = [d for d in devices if _is_vm_absolute_tablet(d)]
+    vm_signature = has_vm_signature()
+    absolute = [d for d in devices if _is_vm_absolute_tablet(d, vm_signature)]
     relative = [d for d in devices if d["rel"] and not d["abs"]]
     if absolute:
         rule: str | None = render_rule([str(d["name"]) for d in relative])

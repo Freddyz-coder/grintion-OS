@@ -3,12 +3,13 @@
 Grintion-OS is a small Operating system with defensive defaults. It is not a
 hardened, audited, or verified-boot platform. This document states what the
 current source tree provides; the most recent image built from this tree is
-0.23.2. It also records the limits of that protection and how to report a problem.
+0.24.0. It also records the limits of that protection and how to report a problem.
 
 ## Supported versions
 
 | Version | Supported |
 | --- | --- |
+| 0.24.x | Security fixes on a best-effort basis |
 | 0.23.x | Security fixes on a best-effort basis |
 | 0.22.x | Security fixes on a best-effort basis |
 | 0.21.x | Security fixes on a best-effort basis |

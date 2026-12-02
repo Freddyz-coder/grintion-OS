@@ -346,7 +346,8 @@ def test_desktop_install_uses_progress_ui_and_provisions_accounts() -> None:
     assert '--log "$logfile"' in script
     assert 'tee -a "$logfile"' in script  # fallback when the renderer is absent
     assert "provision_dbus_accounts" in script
-    assert 'getent group "$group"' in script
+    assert "ensure_service_group" in script
+    assert '"$TARGET_ROOT"/usr/share/dbus-1/system.d' in script
 
 
 def test_desktop_download_survives_archive_low_speed_timeouts() -> None:
@@ -601,8 +602,12 @@ def test_lightdm_account_has_a_shadow_entry(tmp_path: Path) -> None:
 
 def test_desktop_repairs_accounts_without_shadow_entries() -> None:
     script = (get_bin("desktop")).read_text()
-    assert 'getent shadow "$user"' in script
-    assert 'printf \'%s:!:19000:0:99999:7:::\\n\' "$user" >> "$TARGET_ROOT/etc/shadow"' in script
+    # The repair edits the mounted target's databases directly. getent/useradd
+    # read the host's NSS databases, so they cannot provision a --root target.
+    assert 'write_lines("shadow", shadow, 0o600)' in script
+    assert 'if not any(line.split(":", 1)[0] == user for line in shadow)' in script
+    assert 'target_owner\"' not in script or 'target_owner "' in script
+    assert '"$TARGET_ROOT/etc/passwd"' in script
 
 
 def test_live_boot_brings_loopback_up() -> None:
@@ -826,9 +831,6 @@ def test_installer_phase2_flags_and_dry_run_json() -> None:
             "--separate-home",
             "--home-size",
             "4096",
-            "--recovery-partition",
-            "--recovery-size",
-            "1024",
             "--secure-erase",
             "--removable",
             "--password-stdin",
@@ -848,8 +850,6 @@ def test_installer_phase2_flags_and_dry_run_json() -> None:
     assert data["root"]["home_size_mib"] == 4096
     assert data["swap"]["partition_mib"] == 2048
     assert data["swap"]["file_mib"] == 1024
-    assert data["recovery"]["enabled"] is True
-    assert data["recovery"]["size_mib"] == 1024
     assert data["secure_erase"] is True
     assert data["removable"] is True
     assert data["kernel"] == "lts"

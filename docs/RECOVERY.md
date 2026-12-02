@@ -8,7 +8,7 @@ designed for non-systemd systems:
 - Factory reset and reinstall preserving user `/home`.
 - Cross-release configuration and home migration bundles.
 - Limine bootloader entry and password management.
-- Recovery partition reservation and marked recovery boot entries (the partition is not yet populated with standalone rescue assets).
+- A marked `(recovery)` boot entry that opens a rescue shell when early boot fails.
 
 ---
 
@@ -119,7 +119,7 @@ sudo grintion-boot list
 sudo grintion-boot list --json
 
 # Set default boot entry
-sudo grintion-boot set-default "Grintion-OS 0.23.2"
+sudo grintion-boot set-default "Grintion-OS 0.24.0"
 
 # Set boot menu timeout in seconds
 sudo grintion-boot set-timeout 5
@@ -200,16 +200,12 @@ sudo grintion-migrate import /tmp/grintion-migration.tar.gz
 
 ---
 
-## 7. Recovery Partition and Live Rescue
+## 7. Live Rescue
 
-### Recovery Partition
-`--recovery-partition` (default `--recovery-size 1024`) reserves a
-`GRINTION_RECOVERY` partition and adds a Limine entry carrying
-`grintion.recovery=1`. The partition is **not formatted or populated with a
-standalone kernel/initramfs yet**; it is reserved space. Both the normal
-`(recovery)` entry and the `(recovery environment)` entry boot the main root and
-open a rescue shell only when early boot fails. For offline repair today, use
-the live ISO and `grintion-chroot` as described below.
+The installer does not create a separate recovery partition. The `(recovery)`
+Limine entry adds `single grintion.recovery=1` and boots the installed kernel
+with a rescue shell when early boot fails. For offline repair, use the live ISO
+and `grintion-chroot` as described below.
 
 ### Manual Live ISO Rescue
 

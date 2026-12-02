@@ -42,14 +42,21 @@ if [ -d /sys/firmware/efi ] && [ ! -d /sys/firmware/efi/efivars ]; then
     mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
 fi
 
-mkdir -p /run /var/log /var/spool/mail /var/lib/dhcpcd /var/lib/garb /run/dhcpcd /run/wpa_supplicant
-chmod 0755 /run /var/log /var/spool/mail /var/lib/dhcpcd /run/dhcpcd /run/wpa_supplicant
+mkdir -p /run /var/log /var/spool/mail /var/lib/dhcpcd /var/lib/garb
+chmod 0755 /run /var/log /var/spool/mail /var/lib/dhcpcd
 chmod 0700 /var/lib/garb
-chown dhcpcd:dhcpcd /var/lib/dhcpcd /run/dhcpcd 2>/dev/null || true
+chown dhcpcd:dhcpcd /var/lib/dhcpcd 2>/dev/null || true
 
 if ! mountpoint -q /run; then
     mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 fi
+
+# /run is a fresh tmpfs. Create the dhcpcd and wpa_supplicant runtime
+# directories after the mount, otherwise the mount hides them and dhcpcd
+# starts with a root-owned or missing state directory.
+mkdir -p /run/dhcpcd /run/wpa_supplicant
+chmod 0755 /run/dhcpcd /run/wpa_supplicant
+chown dhcpcd:dhcpcd /run/dhcpcd 2>/dev/null || true
 if ! mountpoint -q /tmp; then
     mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /tmp
 fi

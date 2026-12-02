@@ -1,13 +1,15 @@
 # Building Grintion-OS
 
-This document covers building the 0.23.2 ISO from source. Installation is in
+This document covers building the 0.24.0 ISO from source. Installation is in
 [INSTALL.md](INSTALL.md); the boot flow is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 The build is **offline after the first fetch**. `make tools` and `make kernel`
 download pinned archives into `build/cache/`, verify their SHA-256, and reuse
-them on later runs. `make rootfs` also caches the immutable pacman sync
-databases under `build/cache/pacman-sync/<snapshot>/` and ships them in the
-image, so direct `pacman -S` works without a network metadata sync.
+them on later runs. The kernel checksum is cross-checked against kernel.org's
+signed `sha256sums.asc` with a pinned autosigner key. `make rootfs` also caches
+the immutable pacman sync databases under `build/cache/pacman-sync/<snapshot>/`,
+verifies them against `config/pacman-db.sha256`, and ships them in the image, so
+direct `pacman -S` works without a network metadata sync.
 
 ---
 
@@ -141,7 +143,7 @@ fresh tree fails with a clear message naming the missing file.
 
 | Input | Pin | Verification |
 | --- | --- | --- |
-| Linux kernel | 6.12.114 | `config/linux-6.12.114.tar.xz.sha256`, from kernel.org's signed `sha256sums.asc` |
+| Linux kernel | 6.12.114 | `config/linux-6.12.114.tar.xz.sha256`, cross-checked against kernel.org's signed `sha256sums.asc`; signature verified with the pinned key and fingerprint in `config/kernel-autosigner.*` |
 | busybox | 1.37.0 | `config/tools.sha256` |
 | runit | 2.1.2 | `config/tools.sha256` |
 | bc | 1.07.1 | `config/tools.sha256` |
@@ -149,7 +151,7 @@ fresh tree fails with a clear message naming the missing file.
 | Limine | 8.7.0 | Assets vendored under `tools/limine/`, hashes in `config/binaries.sha256` |
 | runit/busybox/bc/dhcpcd tarballs | pinned versions | `config/tools.sha256` (verified before extraction) |
 | Tracked runit/xorriso/Limine binaries | see [BINARY-PROVENANCE.md](BINARY-PROVENANCE.md) | `config/binaries.sha256`, checked by every `make check` |
-| Live userland | dated ALA snapshot | `config/arch-snapshot` and `build/rootfs-container/Containerfile` |
+| Live userland | dated ALA snapshot | `config/arch-snapshot`, `config/pacman-db.sha256` and `build/rootfs-container/Containerfile` |
 
 `build/kernel.sh` refuses to configure the kernel if a required symbol is
 missing after merging the fragment; the contract is enforced by
@@ -195,9 +197,11 @@ The kernel and build tools are pinned by hand. The weekly
 newer 6.12.x release exists. To bump it:
 
 1. Download the new tarball from kernel.org and take the SHA-256 from the signed
-   `sha256sums.asc` list.
+   `sha256sums.asc` list. Verify that list with the kernel.org autosigner key;
+   replace `config/kernel-autosigner.asc` and its fingerprint file on rotation.
 2. Update `KERNEL_VERSION` and `SOURCE_URL` in `build/kernel.sh`, replace the
-   `config/linux-*.tar.xz.sha256` file, and update the version in this document,
+   `config/linux-*.tar.xz.sha256` file, refresh the signed sums in
+   `build/cache/sha256sums.asc`, and update the version in this document,
    `README.md`, `SECURITY.md` and `THIRD-PARTY.md`.
 3. Run `make kernel`, then `make rootfs-pinned` and `make check`.
 4. For a tool bump, update the filename/version and hash in
@@ -211,6 +215,8 @@ newer 6.12.x release exists. To bump it:
 After one successful `make`:
 
 - kernel tarball: `build/cache/linux-6.12.114.tar.xz`
+- kernel.org signed sums: `build/cache/sha256sums.asc` (pinned key in `config/`)
+- pacman sync databases: `build/cache/pacman-sync/<snapshot>/` (digests in `config/pacman-db.sha256`)
 - tool tarballs: `build/cache/tools/`
 - extracted sources: `build/work/linux-6.12.114/`, `tools/src/`
 - built tools: `tools/bin/`

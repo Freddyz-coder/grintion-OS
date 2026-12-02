@@ -550,12 +550,22 @@ done
 # "target not found" for every package. Keep the verified downloads in the
 # build cache so a rebuild does not depend on the network again.
 sync_cache="$GRINTION_REPO_ROOT/build/cache/pacman-sync/$PACMAN_SNAPSHOT"
+db_manifest="$CONFIG/pacman-db.sha256"
+[ -f "$db_manifest" ] || die "pinned pacman database manifest is missing: $db_manifest"
 mkdir -p "$sync_cache" "$ROOTFS/var/lib/pacman/sync"
 fetch_pacman_db() {
     local repo="$1"
     local cache="$sync_cache/$repo.db"
     local url="https://archive.archlinux.org/repos/$PACMAN_SNAPSHOT/$repo/os/$GRINTION_ARCH/$repo.db"
-    if [ ! -s "$cache" ] || ! gzip -t "$cache" 2>/dev/null; then
+    local expected actual
+    expected="$(awk -v name="$repo.db" '$2 == name { print $1 }' "$db_manifest")"
+    [ -n "$expected" ] || die "no pinned digest for pacman database: $repo.db"
+
+    actual=""
+    if [ -s "$cache" ]; then
+        actual="$(sha256sum "$cache" | cut -d' ' -f1)"
+    fi
+    if [ "$actual" != "$expected" ]; then
         log "downloading pinned pacman database: $repo.db"
         rm -f "$cache.part"
         curl -fL --retry 3 --retry-delay 2 --connect-timeout 15 \
@@ -563,6 +573,9 @@ fetch_pacman_db() {
             || die "failed to download pinned pacman database: $url"
         gzip -t "$cache.part" \
             || die "downloaded pacman database is not gzip data: $url"
+        actual="$(sha256sum "$cache.part" | cut -d' ' -f1)"
+        [ "$actual" = "$expected" ] \
+            || die "pacman database digest mismatch for $repo.db (expected $expected, got $actual)"
         mv "$cache.part" "$cache"
     fi
     install -m 0644 "$cache" "$ROOTFS/var/lib/pacman/sync/$repo.db"
@@ -599,7 +612,7 @@ chmod 0700 "$ROOTFS/root/.ssh"
 
 # service links: every link points at a service that exists and whose run
 # script only execs programs present in this rootfs.
-for service in agetty-tty1 agetty-tty2 agetty-ttyS0 network firewall syslog local boot-health seatd udev timesync apparmor; do
+for service in agetty-tty1 agetty-tty2 agetty-ttyS0 network firewall syslog local boot-health seatd udev timesync apparmor grintion-shield; do
     [ -x "$ROOTFS/etc/sv/$service/run" ] || die "service is missing or not executable: $service"
     ln -sfn "/etc/sv/$service" "$ROOTFS/var/service/$service"
 done

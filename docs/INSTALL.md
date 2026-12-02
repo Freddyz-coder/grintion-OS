@@ -1,6 +1,6 @@
 # Installing Grintion-OS
 
-Grintion-OS 0.23.2 installs from the live ISO to a target disk or existing
+Grintion-OS 0.24.0 installs from the live ISO to a target disk or existing
 partitions. The installer supports automatic whole-disk partitioning or custom
 pre-existing partitions (`--custom`), multi-filesystem roots (ext4, Btrfs, XFS,
 F2FS), LUKS2 encryption for root and `/home`, swap partitions and root swapfiles,
@@ -30,8 +30,8 @@ shim. (After installation, user-owned Secure Boot can be enabled via MOK enrollm
 
 The boot menu offers two entries:
 
-- **Grintion-OS 0.23.2 (live, RAM)** - normal live boot.
-- **Grintion-OS 0.23.2 (recovery shell)** - drops to `/bin/sh` before runit.
+- **Grintion-OS 0.24.0 (live, RAM)** - normal live boot.
+- **Grintion-OS 0.24.0 (recovery shell)** - drops to `/bin/sh` before runit.
 
 The live session logs in as `root` with no password. This is intentional for a
 live medium: anyone with console access has root. Do not expose a live system to
@@ -74,6 +74,11 @@ to `/var/log/grintion-desktop.log` for diagnosis.
 | `GRINTION_DOWNLOAD_STALL_SECONDS` | `300` | No-progress time before pacman is stopped |
 | `GRINTION_LOCK_WAIT_SECONDS` | `120` | Seconds to wait for a package transaction that holds this root's lock |
 
+The installer and `grintion-desktop` provision service accounts in the target's
+`/etc/passwd`, `/etc/group`, `/etc/shadow` and `/etc/gshadow`, not in the host's
+NSS databases. Desktop profiles are parsed as `KEY=VALUE` data; they are not
+sourced as shell code when `--root` points at another filesystem.
+
 If the Arch Linux Archive host is the problem, point the image at a complete
 mirror that serves the pinned `/repos/<snapshot>` tree before running either
 command:
@@ -90,6 +95,16 @@ uname -r                 # 6.12.114-grintion
 ip addr show             # DHCP lease on the wired interface
 sv status /var/service/* # every service should be "run"
 ```
+
+### Serial console
+
+A serial console is opt-in on installed systems. Pass `--serial` to add
+`console=ttyS0,115200` beside `console=tty0` and `grintion.serial=1` to both
+Limine entries; that token is what makes `/etc/sv/agetty-ttyS0/run` start a
+getty. Without `--serial`, installed entries contain only `console=tty0` and
+no serial login is exposed. The getty uses the normal `login(1)` PAM stack, so
+it does not bypass authentication. The live ISO keeps its serial getty for
+automated boot and installer tests regardless of the installed setting.
 
 ## 3. Install
 
@@ -201,7 +216,7 @@ grintion-install --custom --root-part /dev/vda2 --esp-part /dev/vda1 \
 
 ### Dual-Boot Detection
 
-During installation, `grintion-install` probes for Windows Boot Manager on the target ESP and other FAT partitions. When found, a chainload entry is generated in the Limine configuration (`/boot/efi/limine.conf`). Detection of other Linux distributions and their bootloaders is not implemented yet; their firmware boot entries are left untouched, but no Linux chainload entry is generated.
+During installation, `grintion-install` probes the target ESP and every other FAT ESP for Windows Boot Manager and standard Linux EFI loaders (`grubx64.efi`, `systemd-bootx64.efi`, `shimx64.efi`). Each match gets an `efi_chainload` entry in `/boot/efi/limine.conf`; Windows is chainloaded through `bootmgfw.efi`. Firmware boot entries for other systems are left untouched.
 
 ### Removable / USB Install
 
@@ -213,13 +228,13 @@ grintion-install --disk /dev/sdb --removable ...
 
 In removable mode, the installer deploys the UEFI fallback loader (`EFI/BOOT/BOOTX64.EFI`) directly to the EFI partition without invoking `efibootmgr` or modifying the host computer's NVRAM variables.
 
-### Recovery Partition
+### Recovery boot entry
 
-```sh
-grintion-install --disk /dev/vda --recovery-partition --recovery-size 1024 ...
-```
-
-Reserves a `GRINTION_RECOVERY` partition and adds a Limine entry that carries `grintion.recovery=1`; the normal `(recovery)` entry also carries the marker since 0.23.2. The recovery partition is **not yet formatted or populated with a standalone kernel/initramfs**, so it is reserved space, not an independent rescue environment. The installed initramfs can open a shell when a marked entry fails to boot.
+The installer does not reserve a separate recovery partition. Both normal
+Limine entries are installed on the main ESP, and the `(recovery)` entry adds
+`single grintion.recovery=1` to the kernel command line. The installed
+initramfs opens a rescue shell when that marked entry fails to boot; for
+offline repair, boot the live ISO and use `grintion-chroot`.
 
 ### Dry-run and Answer Files
 
@@ -253,8 +268,6 @@ Useful flags:
 | `--separate-home` | Put `/home` on Btrfs `@home` subvolume (requires `--filesystem btrfs`). |
 | `--secure-erase` | Securely erase the target disk with `blkdiscard` or zero-fill prior to partitioning. |
 | `--removable`, `--usb` | Install in removable/USB mode without updating UEFI NVRAM entries. |
-| `--recovery-partition` | Reserve a recovery partition and add a marked `grintion.recovery=1` boot entry (partition population is pending). |
-| `--recovery-size MIB` | Size of recovery partition (default: 1024 MiB; minimum: 512 MiB). |
 | `--desktop ENV` | Pre-install a desktop environment (`xfce`, `kde`, `sway`, `lxqt`, `i3`). GNOME is rejected because it requires systemd. |
 | `--kernel FLAVOR` | Kernel flavor: `lts` (default source-built 6.12), `hwe` (Arch current kernel + headers), or `dkms` (HWE + matching headers + DKMS). |
 | `--dry-run` | Validate arguments, tools and the disk, then emit plan and exit. |
@@ -263,7 +276,7 @@ Useful flags:
 | `--root-password-stdin` | Read a root password from standard input. |
 | `--skip-smart` | Skip the SMART health preflight. |
 | `--skip-self-test` | Skip `grintion-verify-install` after copying. |
-| `--serial` | Configure serial console on `ttyS0` for LUKS passphrase prompt. |
+| `--serial` | Opt in to a `ttyS0` console, serial kernel logging and LUKS prompt. |
 | `--no-bootloader` | Skip Limine installation for custom bootloader management. |
 | `--force` | Allow running from a system that is not the live image. |
 
@@ -488,4 +501,7 @@ kernel configuration.
 - **CPUs:** 2 vCPUs recommended.
 - **Graphics Controller:** VMSVGA (VirtualBox) or VirtIO GPU (QEMU).
 
-**Serial console.** Both boot entries add `console=ttyS0,115200 console=tty0` so the display screen (`tty0`) is the primary active console while maintaining serial output mirroring (`ttyS0`).
+**Serial console.** Installed entries use `console=tty0` only. With `--serial`
+they add `console=ttyS0,115200` and `grintion.serial=1`, keeping the display as
+the primary console while mirroring kernel output and enabling a serial getty.
+The live image always provides a serial console for automated tests.

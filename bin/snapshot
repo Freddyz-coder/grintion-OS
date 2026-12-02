@@ -161,6 +161,13 @@ EOF
     cp -a "$conf" "$conf.bak"
     install -m 0644 "$temp" "$conf"
     rm -f "$temp"
+    # The fallback loader can read EFI/BOOT/limine.conf instead of the ESP
+    # root copy. Keep both in sync or the new snapshot entry may not appear.
+    local fallback
+    fallback="$(dirname "$conf")/EFI/BOOT/limine.conf"
+    if [ -f "$fallback" ] && [ "$fallback" != "$conf" ]; then
+        install -m 0644 "$conf" "$fallback"
+    fi
     printf 'created writable boot snapshot %s\n' "$boot_path"
     printf 'added Limine entry to %s (previous config: %s.bak)\n' "$conf" "$conf"
 }
@@ -182,7 +189,15 @@ cmd_rollback() {
     path=$(snapshot_path "$snap_name")
     btrfs subvolume show "$path" >/dev/null 2>&1 || die "no such snapshot: $snap_name"
 
-    local root_src stage ts
+    local root_src stage="" ts
+    cleanup_stage() {
+        if [ -n "$stage" ]; then
+            mountpoint -q "$stage" 2>/dev/null && umount "$stage" 2>/dev/null || true
+            rmdir "$stage" 2>/dev/null || true
+            stage=""
+        fi
+    }
+    trap cleanup_stage EXIT HUP INT TERM
     root_src=$(findmnt -n -o SOURCE -T / 2>/dev/null | sed 's/\[.*\]$//')
     [ -n "$root_src" ] || die "could not determine root device for rollback"
     ts="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -213,7 +228,9 @@ cmd_rollback() {
     if [ -e "$stage/@broken-$ts" ]; then
         ts="$ts-$$";
     fi
-    mv "$stage/@" "$stage/@broken-$ts"
+    if ! mv "$stage/@" "$stage/@broken-$ts"; then
+        die "could not rename the active @ subvolume (it may be mounted or busy); boot a rescue environment and rerun 'grintion-snapshot rollback $snap_name' there"
+    fi
     if ! btrfs subvolume snapshot "$stage/@snapshots/$snap_name" "$stage/@" >/dev/null 2>&1; then
         mv "$stage/@broken-$ts" "$stage/@" 2>/dev/null || true
         umount "$stage"
@@ -230,6 +247,8 @@ cmd_rollback() {
 
     umount "$stage"
     rmdir "$stage"
+    stage=""
+    trap - EXIT HUP INT TERM
     printf '[+] rolled back to %s (previous root saved as @broken-%s)\n' "$snap_name" "$ts"
     printf '[+] reboot to load the restored system\n'
 }

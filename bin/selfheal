@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("GRINTION_ROOT", "/"))
+PROC = Path(os.environ.get("GRINTION_PROC", "/proc"))
 STATE = Path(os.environ.get("GRINTION_SELFHEAL_STATE", str(ROOT / "var/lib/grintion/selfheal")))
 JOURNAL = Path(os.environ.get("GRINTION_SELFHEAL_LOG", str(ROOT / "var/log/grintion-selfheal.log")))
 SERVICES = ("udev", "dbus", "network", "firewall", "syslog", "timesync", "apparmor", "zram", "auditd", "seatd")
@@ -45,6 +46,37 @@ def run(command: list[str]) -> tuple[bool, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     return result.returncode == 0, (result.stderr or result.stdout).strip()
+
+
+def pacman_pids_for_root() -> list[int]:
+    """Return pacman PIDs targeting ROOT, not every pacman on the host."""
+    target = Path(os.path.realpath(ROOT))
+    pids = []
+    try:
+        entries = list(PROC.iterdir())
+    except OSError:
+        return pids
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / "comm").read_text(encoding="utf-8", errors="replace").strip() != "pacman":
+                continue
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        root = "/"
+        for index, raw in enumerate(argv[1:], start=1):
+            arg = raw.decode("utf-8", errors="replace")
+            if arg in ("--root", "--sysroot") and index + 1 < len(argv):
+                root = argv[index + 1].decode("utf-8", errors="replace")
+                break
+            if arg.startswith(("--root=", "--sysroot=")):
+                root = arg.split("=", 1)[1]
+                break
+        if Path(os.path.realpath(root)) == target:
+            pids.append(int(entry.name))
+    return pids
 
 
 class Repair:
@@ -95,24 +127,23 @@ def plan() -> list[Repair]:
 
     pacman_lock = path("/var/lib/pacman/db.lck")
     if pacman_lock.exists():
-        pacman_alive = False
-        try:
-            for entry in Path("/proc").iterdir():
-                if entry.name.isdigit():
-                    try:
-                        if (entry / "comm").read_text(encoding="utf-8", errors="replace").strip() == "pacman":
-                            pacman_alive = True
-                            break
-                    except OSError:
-                        continue
-        except OSError:
-            pacman_alive = True
-        if not pacman_alive:
+        # A pacman running against the host or another target root does not
+        # own this root's db.lck. Only a process whose --root resolves to ROOT
+        # keeps the lock live.
+        if not pacman_pids_for_root():
             repairs.append(Repair("stale-pacman-lock", "remove stale pacman lock /var/lib/pacman/db.lck"))
 
     resolv = path("/etc/resolv.conf")
-    if not resolv.is_file() or not read("/etc/resolv.conf"):
-        repairs.append(Repair("resolver", "write fallback nameservers to /etc/resolv.conf"))
+    resolver_text = read("/etc/resolv.conf")
+    if not resolv.is_file() or not any(
+        line.strip().startswith("nameserver") for line in resolver_text.splitlines()
+    ):
+        repairs.append(
+            Repair(
+                "resolver",
+                "write a resolver placeholder; the network service supplies nameservers",
+            )
+        )
 
     if ROOT == Path("/") and shutil.which("ip"):
         try:
@@ -183,7 +214,11 @@ def apply(repair: Repair, dry_run: bool) -> None:
     elif repair.name == "resolver":
         target = path("/etc/resolv.conf")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("nameserver 1.1.1.1\nnameserver 8.8.8.8\n", encoding="utf-8")
+        target.write_text(
+            "# No public fallback resolver is hard-coded.\n"
+            "# NetworkManager or dhcpcd writes the network nameservers at boot.\n",
+            encoding="utf-8",
+        )
         repair.applied = True
     elif repair.name == "loopback":
         ok, detail = run(["ip", "link", "set", "lo", "up"])

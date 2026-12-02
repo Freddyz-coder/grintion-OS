@@ -66,7 +66,9 @@ pacman databases automatically; package names such as `NetworkManager` and
   sudo garb upgrade
   ```
 - **Rollback Generations**:
-  Every upgrade creates a timestamped generation snapshot.
+  Every mutating transaction records a generation with each package's archive
+  digest. Rollback restores changed content from a verified cached archive and
+  refuses if the exact archive is unavailable.
   ```bash
   garb generations
   garb rollback-generation 3
@@ -74,8 +76,11 @@ pacman databases automatically; package names such as `NetworkManager` and
 - **Package Pinning and Holds**:
   ```bash
   garb hold linux-hardened
-  garb pin glibc 2.38-1
+  garb pin glibc=2.38-1
   ```
+  Holds and pins apply to dependencies and `garb install --upgrade` as well as
+  explicit requests. `--ignore-pins` and `--ignore-holds` are the explicit
+  overrides.
 - **Mirror Optimization**:
   ```bash
   garb mirror-rank

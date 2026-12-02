@@ -459,8 +459,31 @@ def collect() -> dict:
     else:
         add(checks, "aide", "warn", "AIDE is not installed")
 
+    guard_rules = read_text("/etc/usbguard/rules.conf")
+    udev_rule = read_text("/etc/udev/rules.d/90-grintion-usb-block.rules")
+    guard_policy = "block with-interface" in guard_rules and "authorized" in udev_rule
     if shutil.which("usbguard"):
-        add(checks, "usbguard", "info", "USBGuard is installed; verify its policy")
+        if guard_policy and running_process("usbguard"):
+            add(
+                checks,
+                "usbguard",
+                "ok",
+                "USBGuard is running and its policy blocks mass storage",
+            )
+        elif guard_policy:
+            add(
+                checks,
+                "usbguard",
+                "warn",
+                "USBGuard policy blocks mass storage but the daemon is not running",
+            )
+        else:
+            add(
+                checks,
+                "usbguard",
+                "warn",
+                "USBGuard is installed but no mass-storage block policy is installed",
+            )
     else:
         add(checks, "usbguard", "warn", "USBGuard is not installed")
 

@@ -26,6 +26,14 @@ CONF_FILE = Path(
     os.environ.get("GRINTION_SECURITY_CONF", "/etc/grintion/security.conf")
 )
 USB_CONF = Path(os.environ.get("GRINTION_USB_CONF", "/etc/grintion/usb.conf"))
+USB_UDEV_RULE = Path(
+    os.environ.get(
+        "GRINTION_USB_UDEV_RULE", "/etc/udev/rules.d/90-grintion-usb-block.rules"
+    )
+)
+USBGUARD_RULES = Path(
+    os.environ.get("GRINTION_USBGUARD_RULES", "/etc/usbguard/rules.conf")
+)
 FIREWALL_FILE = Path(
     os.environ.get("GRINTION_FIREWALL_FILE", "/etc/grintion/firewall.nft")
 )
@@ -201,6 +209,12 @@ def firewall_rules(policy: str) -> str:
         "flush ruleset",
         "",
         "table inet filter {",
+        # Addresses dropped by the logging/rate-limit path are remembered so a
+        # repeated offender does not get logged on every packet.
+        "    set blackhole {",
+        "        type ipv4_addr",
+        "        flags timeout",
+        "    }",
         # Keep a dedicated marker chain so verification can identify the
         # active profile without renaming the conventional input chain that
         # boot scripts, privacy checks and administrator muscle memory expect.
@@ -264,6 +278,36 @@ def apply_firewall(policy: str) -> None:
     atomic_write(FIREWALL_FILE, rules)
 
 
+def enable_usbguard_service(enabled: bool) -> None:
+    """Stage the USBGuard daemon without making profile apply depend on it.
+
+    The udev rule is the primary mass-storage block. USBGuard is defence in
+    depth, so a missing daemon or a read-only service directory is reported but
+    does not roll back a policy that is already enforced by udev.
+    """
+    link = SERVICE_DIR / "usbguard"
+    if not enabled:
+        if link.is_symlink():
+            link.unlink(missing_ok=True)
+        return
+    target = Path("/etc/sv/usbguard")
+    if not target.is_dir():
+        return
+    try:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(target)
+    except OSError as exc:
+        print(f"[!] cannot enable the USBGuard service: {exc}", file=sys.stderr)
+        return
+    binary = sv_binary()
+    if binary:
+        try:
+            run([binary, "up", "usbguard"], timeout=15)
+        except SecurityError as exc:
+            print(f"[!] cannot start the USBGuard service: {exc}", file=sys.stderr)
+
+
 def apply_usb(spec: dict) -> None:
     binary = usb_binary()
     if not binary:
@@ -275,6 +319,7 @@ def apply_usb(spec: dict) -> None:
             f"grintion-usb {action} failed: "
             + (result.stderr.strip() or f"exit {result.returncode}")
         )
+    enable_usbguard_service(bool(spec["usb_data_block"]))
 
 
 def apparmor_status() -> dict:
@@ -538,8 +583,16 @@ def firewall_check(policy: str) -> tuple[bool, str]:
 
 
 def usb_check(expected: bool) -> tuple[bool, bool]:
-    actual = "data_block=1" in read_text(USB_CONF) or "data_block=true" in read_text(USB_CONF)
-    return actual == expected, actual
+    configured = "data_block=1" in read_text(USB_CONF) or "data_block=true" in read_text(
+        USB_CONF
+    )
+    udev_rule = read_text(USB_UDEV_RULE)
+    guard_rules = read_text(USBGUARD_RULES)
+    udev_enforced = "authorized" in udev_rule and "SUBSYSTEM" in udev_rule
+    guard_enforced = "block with-interface" in guard_rules
+    enforced = configured and udev_enforced and guard_enforced
+    match = configured == expected and enforced == expected
+    return match, enforced
 
 
 def check_compliance(name: str) -> dict:
@@ -582,10 +635,9 @@ def check_compliance(name: str) -> dict:
         "usb_data_block",
         "ok" if actual_usb else "fail",
         (
-            "new USB devices are unauthorized by default; connected mass storage "
-            "is not blocked (no USBGuard class policy)"
+            "mass storage is blocked by a udev rule and USBGuard interface-class policy"
             if usb_blocked
-            else "new USB devices are authorized by default; mass storage is not blocked"
+            else "mass storage is permitted; no USBGuard block policy is installed"
         ),
         usb_blocked,
     )

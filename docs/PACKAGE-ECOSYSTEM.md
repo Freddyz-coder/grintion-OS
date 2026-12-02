@@ -25,22 +25,35 @@ To restore the system to an exact previous package set:
 
 ```sh
 garb rollback-generation 1
-# [*] removing package vim (absent in generation 1)
-# [*] removing package curl (absent in generation 1)
-# [+] rolled back system packages to generation 1 (120 packages)
+# [+] restored curl 7.1-1 from a verified cached archive
+# [+] removed package vim (absent in generation 1)
+# [+] restored system packages to generation 1 (120 packages)
 ```
+
+The command restores changed package content as well as the database entry. It
+uses a cached archive whose SHA-256 matches the digest recorded in the target
+generation, or a signed index entry naming that same digest. All changed
+archives are staged and verified before the first commit. If the exact archive
+is unavailable, the command refuses instead of claiming a rollback. Packages
+absent from the target are removed after restoration, and modified files are
+refused unless `--force` is given. A filesystem snapshot remains the only
+whole-root atomic rollback.
 
 ## Package Holds and Pins
 
-- **Hold:** Prevents a package from being automatically upgraded by `garb upgrade`:
+- **Hold:** Prevents a package from being upgraded by `garb upgrade`, including
+  when it is selected as a dependency or through `garb install --upgrade`:
   ```sh
   garb hold linux-grintion
   garb unhold linux-grintion
   ```
-- **Pin:** Locks a package to an exact specified version:
+- **Pin:** Locks a package to an exact `version` or `version-release`:
   ```sh
   garb pin openssl=3.0.12
+  garb pin glibc=2.38-1
   ```
+  The resolver checks pins for explicit requests, dependencies and upgrades.
+  `--ignore-pins` and `--ignore-holds` are explicit one-shot overrides.
 
 ## Downgrades
 

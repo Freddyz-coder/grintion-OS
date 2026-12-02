@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.24.0] - 2026-12-01
+
+### Added
+
+- **USB mass-storage blocking is enforced, not reported from a flag.**
+  `grintion-usb block-data` installs a udev rule for USB mass-storage
+  interfaces, writes a USBGuard interface-class block policy, deauthorizes
+  already-connected storage, and enables the supervised USBGuard service.
+  Status and compliance checks require the udev rule, the USBGuard policy and
+  the device authorization state to agree before reporting enforcement.
+- **Build inputs are independently pinned.** `build/kernel.sh` verifies
+  kernel.org's signed `sha256sums.asc` with the pinned autosigner key and
+  fingerprint before comparing the downloaded tarball, and
+  `build/make-rootfs.sh` verifies the cached pacman sync databases against
+  `config/pacman-db.sha256`. Package archive provenance (`repository`,
+  `signature_verified`, `verified_at`) is recorded in package journals and
+  generations.
+- **Audit regressions now have direct tests.** New tests cover provenance,
+  audit-rule parity, signed kernel/database pins, installed resolver cleanup,
+  serial opt-in, USB enforcement and the complete test gate.
+
+### Changed
+
+- **The serial console is opt-in.** Installed Limine entries carry
+  `grintion.serial=1` only when `--serial` is requested; otherwise they expose
+  `console=tty0` only. The live ISO retains its serial console for automated
+  QEMU tests.
+- **Package management stages and verifies the complete plan.** `garb` loads
+  pins and holds before resolving a transaction, applies both policies to
+  dependencies and `install --upgrade`, verifies every archive before the first
+  commit, and records a failed transaction as `failed` with a `partial` flag.
+  Generation rollback restores changed content from a cached archive whose
+  SHA-256 matches the recorded generation, or from a signed index naming the
+  same digest, and refuses when the exact archive is unavailable. Cached
+  indexes are checked for schema, expiry, replay and signature on every load.
+- **Desktop and boot helpers are target-root aware.** Desktop profiles are
+  parsed as data instead of sourced, service/greeter accounts are written to
+  the mounted target's passwd/group/shadow/gshadow, and ownership repairs
+  resolve IDs from the target. The watchdog follows the enabled network
+  backend, `doctor`/`selfheal` only treat a pacman targeting this root as
+  holding `db.lck`, `/run/dhcpcd` is created after the `/run` tmpfs mount, and
+  `pointer-sync` requires a positive VM DMI signature before suppressing a
+  relative pointer.
+- **The default gate discovers every test module.** `build/check.sh` runs every
+  `tests/test_*.py` instead of a partial explicit list, and `make test-all`
+  names and runs the separate UEFI, framebuffer, network and persistence gates.
+
+### Removed
+
+- The unused `--recovery-partition` and `--recovery-size` installer options.
+  The installer never formatted or populated that partition; the marked
+  `(recovery)` boot entry and installed-initramfs rescue shell remain.
+
+### Fixed
+
+- **Installer safety.** `--keep-home` requires an existing home partition,
+  `--encrypt-home` requires a separate home, the flags cannot be combined on an
+  existing home, Btrfs rejects `--home-size`, encryption/layout arguments are
+  validated before partitioning, and Secure Boot is a dry-run warning. Linux
+  EFI loaders are detected alongside Windows Boot Manager. The normal recovery
+  entry carries `grintion.recovery=1`.
+- **Accounts and desktops.** `grintion-config user add` writes a complete
+  passwd/group/shadow/gshadow account, allocates a UID/GID, honors `--groups`
+  and owns the home directory. Desktop uninstall keeps base/shared packages and
+  the display manager while another desktop exists, target-root PAM and
+  service accounts are written into the target, profiles are parsed without
+  execution, and GNOME/Sway/audio fallbacks report and behave correctly.
+- **Network profiles.** SSIDs are hex-encoded on disk, profile slugs and
+  control characters are validated, saved-network JSON is escaped,
+  NetworkManager conflicts are refused, metered links map correctly, status no
+  longer invents interfaces, and the DNS leak test reports `tested: false` with
+  exit 2 instead of a false pass. Installed systems remove public fallback DNS;
+  the live image may use it.
+- **Audit, integrity and SBOM output.** Vulnerability conditions support exact
+  comparisons and ranges and fail closed on unsupported syntax; provenance is
+  `unknown` unless recorded; CycloneDX uses a real UUID and `NOASSERTION`;
+  AppArmor compliance uses the real enforce count; integrity reports UID/GID
+  changes; and generated audit rules match the shipped ruleset.
+- **Boot and service edges.** Installed initramfs includes the recovery
+  decision/halt applets, boot-health selects and syncs only marked recovery
+  entries, service health exits 2 when `sv` is unavailable, timezones are
+  validated, and watchdog, snapshot, disk and persistence labels handle
+  target-root and overlay layouts correctly.
+- **Documentation and claims.** README, install, recovery, security, roadmap,
+  diagnostics, package, build and verification text now describe the shipped
+  USB, DNS, serial, recovery, desktop and test behavior. The historical desktop
+  rendering section points to current verification evidence.
+
+### Security
+
+- Removed public fallback resolvers from installed systems and self-heal.
+- Password setup tries yescrypt first and warns before falling back to SHA-512.
+- The fallback nftables policy restricts inbound ICMP to echo,
+  destination-unreachable, time-exceeded and parameter-problem.
+- The shield and USBGuard reporting paths distinguish policy present from
+  service active, and audit rules cover identity, privilege, modules, mounts,
+  ptrace, BPF, namespaces, file handles, PAM, firewall and the package database.
+
+### Tests
+
+- Added behavior coverage for cached-index expiry, stale-cache rollback refusal,
+  content restoration, staged-plan failure, pins/holds through dependencies and
+  upgrades, target-root account provisioning, profile parsing without code
+  execution, watchdog backend selection, root-aware pacman locks, `/run`
+  ordering, USB enforcement, signed build inputs, resolver cleanup, audit-rule
+  parity, serial opt-in and the VM DMI pointer guard.
+- `./build/check.sh` runs every discovered `tests/test_*.py` module; the 0.24.0
+  tree reports **354 passed**.
+
 ## [0.23.2] - 2026-11-30
 
 ### Fixed

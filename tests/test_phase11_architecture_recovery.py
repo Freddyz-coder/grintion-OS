@@ -149,7 +149,10 @@ def test_selfheal_repairs_staged_state(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "tmp").stat().st_mode & 0o7777 == 0o1777
     assert not (tmp_path / "var/service/dead").is_symlink()
-    assert "nameserver" in (tmp_path / "etc/resolv.conf").read_text()
+    healed = (tmp_path / "etc/resolv.conf").read_text()
+    assert "NetworkManager or dhcpcd" in healed
+    assert "1.1.1.1" not in healed
+    assert "8.8.8.8" not in healed
     assert "repairs" in json.loads(result.stdout)
     assert (tmp_path / "var/log/grintion-selfheal.log").is_file()
 

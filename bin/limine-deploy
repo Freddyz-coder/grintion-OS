@@ -10,6 +10,7 @@ DISK_DEV=""
 ROOT_UUID=""
 KERNEL_SRC=/usr/lib/grintion/boot/vmlinuz-grintion
 INITRAMFS_SRC=/usr/lib/grintion/boot/initramfs-install.img
+SERIAL_CONSOLE=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -19,6 +20,7 @@ while [ $# -gt 0 ]; do
         --asset-dir) ASSET_DIR=${2:-}; shift 2 ;;
         --kernel)    KERNEL_SRC=${2:-}; shift 2 ;;
         --initramfs) INITRAMFS_SRC=${2:-}; shift 2 ;;
+        --serial)    SERIAL_CONSOLE=1; shift ;;
         -h|--help)
             echo "Usage: limine-deploy --efi <esp> --root-uuid <uuid> [options]"
             echo ""
@@ -27,6 +29,7 @@ while [ $# -gt 0 ]; do
             echo "  --asset-dir <dir>   Limine assets (default: /usr/share/limine)"
             echo "  --kernel <file>     kernel to install (default: /usr/lib/grintion/boot/vmlinuz-grintion)"
             echo "  --initramfs <file>  initramfs to install (default: /usr/lib/grintion/boot/initramfs-install.img)"
+            echo "  --serial            add ttyS0 and grintion.serial=1 (opt-in)"
             exit 0
             ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
@@ -52,6 +55,13 @@ mv "$EFI_DIR/EFI/BOOT/limine-bios.sys" "$EFI_DIR/limine-bios.sys"
 install -m 0644 "$KERNEL_SRC" "$EFI_DIR/EFI/grintion/vmlinuz-grintion"
 install -m 0644 "$INITRAMFS_SRC" "$EFI_DIR/EFI/grintion/initramfs-install.img"
 
+CONSOLE_ARGS="console=tty0"
+SERIAL_ARGS=""
+if [ "$SERIAL_CONSOLE" -eq 1 ]; then
+    CONSOLE_ARGS="console=tty0 console=ttyS0,115200"
+    SERIAL_ARGS=" grintion.serial=1"
+fi
+
 cat > "$EFI_DIR/limine.conf" <<EOF
 timeout: 5
 interface_branding: Grintion-OS
@@ -59,7 +69,7 @@ interface_branding: Grintion-OS
 /Grintion-OS
     protocol: linux
     kernel_path: boot():/EFI/grintion/vmlinuz-grintion
-    cmdline: root=UUID=$ROOT_UUID rw quiet loglevel=3 console=ttyS0,115200 console=tty0 grintion.serial=1 security=apparmor apparmor=1 audit=1 module.sig_enforce=1 lockdown=confidentiality rd.shell=0 panic=10
+    cmdline: root=UUID=$ROOT_UUID rw quiet loglevel=3 $CONSOLE_ARGS$SERIAL_ARGS security=apparmor apparmor=1 audit=1 module.sig_enforce=1 lockdown=confidentiality rd.shell=0 panic=10
     module_path: boot():/EFI/grintion/initramfs-install.img
 EOF
 cp "$EFI_DIR/limine.conf" "$EFI_DIR/EFI/BOOT/limine.conf"

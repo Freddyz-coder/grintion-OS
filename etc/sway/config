@@ -1,0 +1,17 @@
+# Grintion-OS Sway configuration.
+# The distribution package normally provides /etc/sway/config; this tracked
+# copy is the fallback and guarantees the Grintion session drop-in is included.
+set $mod Mod4
+set $term foot
+
+bindsym $mod+Return exec $term
+bindsym $mod+d exec wofi --show drun
+bindsym $mod+Shift+q kill
+bindsym $mod+Shift+e exec swaynag -t warning -m 'Exit sway?' -B 'Yes' 'swaymsg exit'
+
+bar {
+    status_command while date +'%Y-%m-%d %H:%M'; do sleep 1; done
+}
+
+# Audio, seat and session defaults.
+include /etc/sway/config.d/*

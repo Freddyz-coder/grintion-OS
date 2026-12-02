@@ -327,6 +327,10 @@ def test_kernel_contract_contains_laptop_hardware_drivers() -> None:
         assert line in text, line
 
 
-def test_static_gate_runs_the_laptop_matrix_tests() -> None:
+def test_static_gate_runs_every_test_module() -> None:
     check = (REPO_ROOT / "build" / "check.sh").read_text(encoding="utf-8")
-    assert "tests/test_laptop_hardware_support.py" in check
+    # The gate discovers every test module, so this file and future phase tests
+    # cannot be silently omitted from an explicit filename list.
+    assert "find tests -maxdepth 1" in check
+    assert "-name 'test_*.py'" in check
+    assert "pytest" in check

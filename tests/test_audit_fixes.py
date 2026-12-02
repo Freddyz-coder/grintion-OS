@@ -106,14 +106,14 @@ def test_installer_refuses_keep_home_and_encrypt_home_together() -> None:
     assert "cannot be combined" in result.stderr
 
 
-def test_installer_validates_recovery_size_and_home_size_for_btrfs() -> None:
-    invalid = installer("--recovery-size", "abc")
-    assert invalid.returncode != 0
-    assert "invalid --recovery-size" in invalid.stderr
+def test_installer_rejects_removed_recovery_flags_and_home_size_for_btrfs() -> None:
+    removed = installer("--recovery-partition")
+    assert removed.returncode != 0
+    assert "--recovery-partition" in removed.stderr
 
-    too_small = installer("--recovery-size", "128")
-    assert too_small.returncode != 0
-    assert "at least 512 MiB" in too_small.stderr
+    removed_size = installer("--recovery-size", "1024")
+    assert removed_size.returncode != 0
+    assert "--recovery-size" in removed_size.stderr
 
     btrfs_home = installer("--filesystem", "btrfs", "--home-size", "4096")
     assert btrfs_home.returncode != 0
@@ -130,8 +130,9 @@ def test_recovery_entries_and_initramfs_carry_the_command_closure() -> None:
     installer_text = (REPO_ROOT / "bin" / "install").read_text()
     assert (
         "cmdline: $ROOT_CMDLINE single grintion.recovery=1 "
-        "$CONSOLE_ARGS grintion.serial=1" in installer_text
+        "$CONSOLE_ARGS$SERIAL_ARGS" in installer_text
     )
+    assert 'SERIAL_ARGS=" grintion.serial=1"' in installer_text
     initramfs = (REPO_ROOT / "build" / "make-install-initramfs.sh").read_text()
     assert "grep poweroff reboot" in initramfs
 

@@ -151,11 +151,16 @@ def test_grintion_usb_data_block_and_authorization(tmp_path: Path):
     (dev1 / "idVendor").write_text("1234")
     (dev1 / "idProduct").write_text("5678")
     (dev1 / "product").write_text("FlashDrive")
+    (dev1 / "bDeviceClass").write_text("08")
     (dev1 / "authorized").write_text("1")
+    udev_rule = tmp_path / "90-grintion-usb-block.rules"
+    guard_rules = tmp_path / "usbguard-rules.conf"
 
     env = {
         "GRINTION_USB_CONF": str(usb_conf),
         "GRINTION_SYSFS_USB": str(sys_usb),
+        "GRINTION_USB_UDEV_RULE": str(udev_rule),
+        "GRINTION_USBGUARD_RULES": str(guard_rules),
     }
 
     # Verify device list
@@ -169,6 +174,15 @@ def test_grintion_usb_data_block_and_authorization(tmp_path: Path):
     res_block = run_bin("grintion-usb", "block-data", env=env)
     assert res_block.returncode == 0
     assert "data_block=1" in usb_conf.read_text()
+    assert "authorized" in udev_rule.read_text()
+    assert "block with-interface" in guard_rules.read_text()
+    assert (dev1 / "authorized").read_text().strip() == "0"
+
+    res_status = run_bin("grintion-usb", "status", "--json", env=env)
+    assert res_status.returncode == 0
+    status = json.loads(res_status.stdout)
+    assert status["mass_storage_blocked"] is True
+    assert status["storage_device_count"] == 1
 
     # Deauthorize device (negative test: device denied access)
     res_deauth = run_bin("grintion-usb", "deauthorize", "1-1", env=env)
@@ -296,7 +310,11 @@ def test_grintion_security_applies_and_verifies_controls(tmp_path: Path):
     usb.write_text(
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" > \"$GRINTION_USB_LOG\"\n"
-        "[ \"$1\" = block-data ] && printf 'data_block=1\\n' > \"$GRINTION_USB_CONF\"\n"
+        "if [ \"$1\" = block-data ]; then\n"
+        "  printf 'data_block=1\\n' > \"$GRINTION_USB_CONF\"\n"
+        "  printf 'SUBSYSTEM==usb authorized\\n' > \"$GRINTION_USB_UDEV_RULE\"\n"
+        "  printf 'block with-interface equals { 08:*:* }\\n' > \"$GRINTION_USBGUARD_RULES\"\n"
+        "fi\n"
         "exit 0\n"
     )
     usb.chmod(0o755)
@@ -305,6 +323,8 @@ def test_grintion_security_applies_and_verifies_controls(tmp_path: Path):
         "GRINTION_SECURITY_PROFILE": str(prof_file),
         "GRINTION_SECURITY_CONF": str(conf_file),
         "GRINTION_USB_CONF": str(usb_conf),
+        "GRINTION_USB_UDEV_RULE": str(tmp_path / "usb-udev.rules"),
+        "GRINTION_USBGUARD_RULES": str(tmp_path / "usbguard.rules"),
         "GRINTION_FIREWALL_FILE": str(firewall_file),
         "GRINTION_SERVICE_DIR": str(tmp_path / "service"),
         "GRINTION_NFT_BIN": str(nft),
@@ -363,8 +383,15 @@ def test_air_gap_profile_locks_down_network_and_rolls_back(tmp_path: Path):
     usb = tmp_path / "usb"
     usb.write_text(
         "#!/bin/sh\n"
-        "if [ \"$1\" = block-data ]; then printf 'data_block=1\\n' > \"$GRINTION_USB_CONF\"; fi\n"
-        "if [ \"$1\" = allow-data ]; then printf 'data_block=0\\n' > \"$GRINTION_USB_CONF\"; fi\n"
+        "if [ \"$1\" = block-data ]; then\n"
+        "  printf 'data_block=1\\n' > \"$GRINTION_USB_CONF\"\n"
+        "  printf 'SUBSYSTEM==usb authorized\\n' > \"$GRINTION_USB_UDEV_RULE\"\n"
+        "  printf 'block with-interface equals { 08:*:* }\\n' > \"$GRINTION_USBGUARD_RULES\"\n"
+        "fi\n"
+        "if [ \"$1\" = allow-data ]; then\n"
+        "  printf 'data_block=0\\n' > \"$GRINTION_USB_CONF\"\n"
+        "  rm -f \"$GRINTION_USB_UDEV_RULE\" \"$GRINTION_USBGUARD_RULES\"\n"
+        "fi\n"
         "exit 0\n"
     )
     usb.chmod(0o755)
@@ -403,6 +430,8 @@ def test_air_gap_profile_locks_down_network_and_rolls_back(tmp_path: Path):
         "GRINTION_SECURITY_PROFILE": str(prof_file),
         "GRINTION_SECURITY_CONF": str(conf_file),
         "GRINTION_USB_CONF": str(usb_conf),
+        "GRINTION_USB_UDEV_RULE": str(tmp_path / "usb-udev.rules"),
+        "GRINTION_USBGUARD_RULES": str(tmp_path / "usbguard.rules"),
         "GRINTION_FIREWALL_FILE": str(firewall_file),
         "GRINTION_SERVICE_DIR": str(service_dir),
         "GRINTION_AIRGAP_SERVICE": str(REPO_ROOT / "etc" / "sv" / "airgap"),
@@ -607,7 +636,7 @@ def test_apparmor_profiles_load_at_boot_and_deny_secrets():
         assert "security=apparmor apparmor=1" in target_path.read_text(), boot_file
 
     rootfs = (REPO_ROOT / "build" / "make-rootfs.sh").read_text()
-    assert "udev timesync apparmor; do" in rootfs
+    assert "apparmor grintion-shield; do" in rootfs
     assert "for dir in abi tunables abstractions; do" in rootfs
     mac = (REPO_ROOT / "config" / "rootfs.mac-binaries").read_text()
     assert "apparmor_parser" in mac

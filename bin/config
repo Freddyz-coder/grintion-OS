@@ -406,8 +406,7 @@ def set_power(setting: str, value: str) -> None:
     print(f"[*] power setting '{setting}' set to: {value}")
 
 
-def run_tui() -> None:
-    config = get_current_config()
+def _show_config_summary(config: dict) -> None:
     print("========================================")
     print("       Grintion-OS System Setup         ")
     print("========================================")
@@ -418,7 +417,71 @@ def run_tui() -> None:
     print(f" 5. Power Gov:   {config['power'].get('governor')}")
     print(f" 6. Thermal:     {config['power'].get('thermal_profile')}")
     print("========================================")
-    print("Use command-line options to modify values (e.g. 'grintion-config set timezone UTC').")
+
+
+def run_tui() -> None:
+    """Interactive setup menu for the settings the CLI can change."""
+    if not sys.stdin.isatty():
+        _show_config_summary(get_current_config())
+        print("Non-interactive stdin: use 'grintion-config set ...' or '--help'.")
+        return
+    while True:
+        config = get_current_config()
+        _show_config_summary(config)
+        print(" 7. Users        (list or add a local account)")
+        print(" 8. Services     (list or enable/disable a service)")
+        print(" 9. Power        (governor, thermal profile, lid action)")
+        print(" q. Quit")
+        try:
+            choice = input("Select an item [1-9, q]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if choice in ("q", "quit", ""):
+            break
+        try:
+            if choice == "1":
+                set_timezone(input("Timezone (e.g. UTC or Europe/Berlin): ").strip())
+            elif choice == "2":
+                set_locale(input("Locale (e.g. C.UTF-8): ").strip())
+            elif choice == "3":
+                set_keyboard(input("Console keymap (e.g. us): ").strip())
+            elif choice == "4":
+                set_hostname(input("Hostname: ").strip())
+            elif choice == "5":
+                set_power("governor", input("CPU governor: ").strip())
+            elif choice == "6":
+                set_power("thermal_profile", input("Thermal profile: ").strip())
+            elif choice == "7":
+                users = list_users()
+                for user in users:
+                    print(f"  {user['username']} (uid {user['uid']})")
+                if input("Add a user? [y/N]: ").strip().lower() == "y":
+                    name = input("Username: ").strip()
+                    groups = input("Supplementary groups (comma separated): ").strip()
+                    add_user(name, groups)
+            elif choice == "8":
+                for service in list_services():
+                    state = "enabled" if service["enabled"] else "disabled"
+                    print(f"  [{state:^8}] {service['name']}")
+                action = input("Action (enable/disable/blank): ").strip().lower()
+                if action in ("enable", "disable"):
+                    name = input("Service name: ").strip()
+                    if action == "enable":
+                        enable_service(name)
+                    else:
+                        disable_service(name)
+            elif choice == "9":
+                setting = input("Setting (governor/thermal_profile/lid_action/charge_threshold): ").strip()
+                value = input("Value: ").strip()
+                set_power(setting, value)
+            else:
+                print("Unknown selection.")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        except SystemExit as exc:
+            print(f"[!] {exc}", file=sys.stderr)
 
 
 def main() -> None:

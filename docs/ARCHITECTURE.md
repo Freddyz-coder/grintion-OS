@@ -105,7 +105,9 @@ password prompt. This is deliberate for an ephemeral live medium, not a
 configuration to copy to an installed system. On an installed system the same
 service runs plain `agetty` and `login(1)` with the full PAM stack.
 
-The serial getty follows the same pattern on `ttyS0`.
+The optional serial getty follows the same pattern on `ttyS0`; installed systems
+only start it when the Limine command line carries `grintion.serial=1`, which
+`grintion-install --serial` adds.
 
 ---
 
@@ -124,7 +126,7 @@ Services are plain `runsv` directories in `/etc/sv`, linked into `/var/service`:
 | Service | Behaviour |
 | --- | --- |
 | `agetty-tty1`, `agetty-tty2` | local consoles |
-| `agetty-ttyS0` | serial console |
+| `agetty-ttyS0` | optional serial console (`grintion.serial=1` or live image) |
 | `network` | applies `/etc/grintion/network.conf` (DHCP or static), or auto-detects wired interfaces for DHCP when no interface sections exist |
 | `NetworkManager` | desktop network backend with the D-Bus API used by Plasma, XFCE, LXQt and GTK applets; enabled by `grintion-desktop` in place of `network` |
 | `wpa_supplicant` | opt-in Wi-Fi association for the `[wifi]` section; enabled by `grintion-network connect` on the base dhcpcd path |
@@ -299,10 +301,14 @@ backup directory and reports it. The database is written atomically with
 refuses to break a reverse dependency unless forced.
 
 Mutating transactions hold an exclusive `flock` on `/var/lib/garb/lock`, append
-durable `started`/`committed`/`rolled-back` records to
+durable `started`/`committed`/`failed` records to
 `/var/lib/garb/journal.jsonl`, and are inspectable with `garb history` and
-`garb fsck`. A corrupt database is a hard error rather than an empty database,
+`garb fsck`. A failed record says whether any package had already committed
+(`partial`). A corrupt database is a hard error rather than an empty database,
 because an empty database loses the file-ownership records removal depends on.
+`garb rollback-generation` restores content from archives whose digest matches
+the recorded generation; when no such archive exists it refuses rather than
+changing only the database.
 
 See [PACKAGE-MANAGER.md](PACKAGE-MANAGER.md) for the format and limits.
 

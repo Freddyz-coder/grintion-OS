@@ -127,6 +127,7 @@ log "checking for accidental home-directory paths"
 if grep -rnI --exclude-dir=.git --exclude-dir=.venv --exclude-dir=.runner \
         --exclude-dir=build --exclude-dir=output --exclude-dir=tools \
         --exclude=handoff.md --exclude=nexthandoff.md --exclude=featureAdding.md --exclude=NEXT-AI-PROMPT.md \
+        --exclude=ProblemsWhenInstalling.txt \
         -E '/home/[A-Za-z0-9._-]+/' . >/tmp/grintion-home-paths 2>/dev/null; then
     cat /tmp/grintion-home-paths >&2
     fail "absolute home-directory path found"
@@ -149,17 +150,14 @@ if ! "$PYTHON_BIN" -c 'import pytest' >/dev/null 2>&1; then
 fi
 mkdir -p output
 if [ "$PYTEST_READY" -eq 1 ]; then
-    "$PYTHON_BIN" -m pytest -q --junitxml=output/junit.xml \
-        tests/test_accounts.py tests/test_garb.py tests/test_garblib.py tests/test_system_tools.py \
-        tests/test_release_tools.py tests/test_release_audit.py tests/test_network.py tests/test_desktop_profiles.py \
-        tests/test_phase5_hardware_config.py tests/test_phase6_boot_security.py \
-        tests/test_phase7_package_ecosystem.py tests/test_phase8_security_hardening.py \
-        tests/test_phase9_validation.py tests/test_phase10_performance_polish.py \
-        tests/test_phase11_architecture_recovery.py tests/test_advanced_commands.py \
-        tests/test_laptop_hardware_support.py tests/test_progress.py \
-        tests/test_privacy_defaults.py tests/test_vm_pointer.py \
-        tests/test_audit_fixes.py \
-        || fail "garb/system/release/network/desktop/phase5-10 tests failed"
+    # Run every test module. The explicit list this replaced silently omitted
+    # new tests; a phase could be added to tests/ and never enter the gate.
+    TEST_FILES=()
+    while IFS= read -r -d '' test_file; do
+        TEST_FILES+=("$test_file")
+    done < <(find tests -maxdepth 1 -type f -name 'test_*.py' -print0 | sort -z)
+    "$PYTHON_BIN" -m pytest -q --junitxml=output/junit.xml "${TEST_FILES[@]}" \
+        || fail "unit/integration tests failed"
 fi
 
 if [ "$FAILED" -ne 0 ]; then

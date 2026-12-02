@@ -4,7 +4,7 @@ Grintion-OS is an x86_64 operating system with a source-built kernel, a runit
 userland, a live RAM overlay, a disk installer, and dual-backend package
 management. This roadmap turns the 0.9.0 gap list into ordered phases.
 
-**Planning baseline:** 0.23.2 (released). **Target:** 0.23.2 and later. Nothing here is a
+**Planning baseline:** 0.24.0 (released). **Target:** 0.24.0 and later. Nothing here is a
 promise of a date. A phase heading marked `[x]` means the deliverable exists;
 it does **not** mean every configuration is verified. Verification is tracked
 separately in [VERIFICATION.md](VERIFICATION.md).
@@ -74,8 +74,8 @@ world by default.
   container and `/etc/grintion/home.key`).
 - [x] Custom/manual partitioning (`--custom`, `--root-part`, `--esp-part`,
   `--swap-part`, `--home-part`) and guided layout wizard (`--tui`, `--interactive`).
-- [~] Windows Boot Manager detection and chainload entries. Detection of other
-  Linux distributions is not implemented; existing EFI boot entries are left untouched.
+- [x] Windows Boot Manager and standard Linux EFI loader detection with
+  `efi_chainload` entries. Firmware boot entries for other systems are left untouched.
 - [~] Separate `/home` support for Btrfs subvolumes (`@home`) and dedicated
   ext4/XFS/F2FS partitions (`--home-size MIB`). A Btrfs `@home` shares the pool, so
   an independent `--home-size` is rejected instead of being silently ignored.
@@ -108,9 +108,10 @@ computer.
   `grintion-boot-health` records attempts, checks active sessions via
   `verify-session`, and automatically rolls back the Limine default entry to the
   last known snapshot or recovery entry if 3 consecutive failures occur.
-- [~] Recovery partition reservation (`--recovery-partition`, `--recovery-size`) and
-  marked recovery boot entries. The partition is not yet formatted/populated with a
-  standalone kernel/initramfs; `grintion-chroot` provides the live-media rescue workflow.
+- [ ] Standalone recovery partition with its own kernel and initramfs. The
+  `--recovery-partition` and `--recovery-size` flags were removed instead of
+  reserving unpopulated space; the marked `(recovery)` entry and the live ISO
+  provide rescue today.
 - [x] Snapshot manager (`grintion-snapshot create/list/delete/boot/rollback`) with
   direct active root rollback (`rollback NAME`).
 - [x] Backup/restore tool: `grintion-backup` (`create`, `restore`, `list`, `verify`,
@@ -126,7 +127,7 @@ computer.
   without modifying host NVRAM.
 
 **Phase 3 delivered:** Comprehensive rollback, boot health auto-reversion,
-recovery partitions, snapshot restoration, backup/restore, cross-release
+marked recovery boot entries, snapshot restoration, backup/restore, cross-release
 migration, and Limine boot management are fully implemented. Documented in
 [RECOVERY.md](RECOVERY.md) and exercised in `tests/test_system_tools.py`. Phase 4
 starts after explicit `continue`.
@@ -240,8 +241,9 @@ release pipeline.
 
 - [x] Hosted signed Grintion repository with a documented key ceremony and
   rotation procedure.
-- [x] `garb` generations: keep the previous package set and boot into it;
-  downgrade/hold/pin commands.
+- [x] `garb` generations: keep the previous package set and restore its content
+  from verified cached archives; downgrade/hold/pin commands. Rollback refuses
+  when the exact archive is unavailable rather than changing only the database.
 - [x] Delta updates (zchunk/bsdiff) and mirror ranking.
 - [x] Source packages: `Garbfile` build recipes in a sandbox, source cache and
   reproducible package builds.
@@ -259,9 +261,10 @@ release pipeline.
   is in `.github/workflows/ci.yml`; the upgrade boot test remains local until a
   KVM runner executes it.
 
-**Phase 7 delivered:** Package generations with rollback (`garb generations`,
-`garb rollback-generation`), package hold and pin (`garb hold`, `garb pin`),
-package downgrades (`garb downgrade`), delta updates (`garb delta-create`,
+**Phase 7 delivered:** Package generations with content rollback (`garb generations`,
+`garb rollback-generation`; exact cached/index archives only), package hold and pin
+(`garb hold`, `garb pin`) enforced through dependencies and upgrades, package
+downgrades (`garb downgrade`), delta updates (`garb delta-create`,
 `garb delta-apply`), mirror ranking (`garb mirror-rank`), dependency version
 constraints, virtual package `provides` and `conflicts`, Software Bill of Materials
 (SPDX 2.3 and CycloneDX 1.5) and vulnerability auditing (`grintion-audit`),
@@ -285,9 +288,9 @@ after explicit `continue`.
   tamper-evident audit trail (`grintion-audit-log`).
 - [x] AIDE/file-integrity baseline and a boot-time check of critical binaries (`grintion-integrity`).
 - [x] rkhunter/chkrootkit integration and scheduled scans (`grintion-scan`).
-- [~] Thunderbolt/USB4 authorization and a new-device USB authorization default
-  (`grintion-usb`). USBGuard is not enabled and has no class-based policy; connected
-  mass storage is not blocked.
+- [x] Thunderbolt/USB4 authorization and USB mass-storage blocking
+  (`grintion-usb`): a udev rule plus a USBGuard interface-class policy deny
+  storage, leave HID/hub/video allowed, and deauthorize connected storage.
 - [x] `grintion-audit` installed-package vulnerability scanner.
 - [x] Encrypted secret store, secure deletion, certificate-store manager (`grintion-vault`).
 - [x] Privacy dashboard: permissions, listening ports, recent outbound
@@ -299,7 +302,7 @@ after explicit `continue`.
 **Phase 8 delivered:** AppArmor profiles (`bin.grintion-network`, `usr.bin.garb`, `usr.bin.browser-sandbox`),
 application sandboxing (`grintion-sandbox`), service sandboxes (`etc/grintion/service-sandboxes.d/default.conf`),
 auditd logging & sudo I/O trails (`grintion-audit-log`), file integrity verification (`grintion-integrity`),
-anti-malware scans (`grintion-scan`), USB new-device authorization default (`grintion-usb`; USBGuard policy pending),
+anti-malware scans (`grintion-scan`), USB mass-storage blocking (`grintion-usb`),
 vault & CA trust management (`grintion-vault`), privacy dashboard (`grintion-privacy`),
 brute-force defense (`grintion-shield`), security profile orchestration (`grintion-security`),
 and install-time profile selection (`--security-profile`). Negative boundary tests

@@ -239,7 +239,8 @@ def test_installer_gives_the_chroot_a_nameserver() -> None:
     assert "nameserver 1.1.1.1" in live
     assert "nameserver 8.8.8.8" in live
     head = (REPO_ROOT / "etc" / "resolv.conf.head").read_text()
-    assert "nameserver 1.1.1.1" in head
+    assert "nameserver 1.1.1.1" not in head
+    assert "nameserver 8.8.8.8" not in head
 
 
 def test_sddm_wayland_session_gets_a_runtime_directory() -> None:

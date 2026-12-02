@@ -20,9 +20,9 @@ grintion-doctor --fix      # safe, automated repair of common runtime/permission
 
 A read-only posture report covering Secure Boot, root account state, LUKS
 presence, nftables, non-loopback listeners, module signature enforcement,
-hardening sysctls, `pam_faillock`, AppArmor, auditd, AIDE, USBGuard installation
-state (not enforcement), TPM presence, sudo I/O logging, repository configuration
-and the native package database.
+hardening sysctls, `pam_faillock`, AppArmor, auditd, AIDE, USBGuard policy and
+daemon state, TPM presence, sudo I/O logging, repository configuration and the
+native package database.
 
 ```sh
 grintion-security-report              # human-readable
@@ -34,7 +34,9 @@ The report is deliberately honest: a control that is not configured or active is
 reported as a warning, not as a pass. On an unhardened or minimal installation, expect
 warnings for unconfigured controls (e.g. unencrypted root or unenrolled MOK); after
 configuring LUKS2, AppArmor, auditd and AIDE, those controls report a pass.
-USBGuard is reported as installed-but-not-enforced until a real policy is shipped.
+USBGuard is reported as enforced only when the mass-storage block policy is
+installed and the daemon is running; an installed policy with a stopped daemon
+is a warning.
 
 ## `grintion-hwinfo`
 
@@ -70,6 +72,14 @@ when an error is present.
 A corrupt database is no longer treated as empty. A mutating command fails
 closed and points at `garb fsck`, because starting empty would lose the
 ownership records that package removal relies on.
+
+A failed transaction is recorded as `failed`, with `partial: true` when at least
+one package had already committed and `partial: false` when none did. Cached
+repository indexes are checked for schema, expiry, replay and signature on every
+load, not only when `garb update` writes them. `grintion-doctor --fix` and
+`grintion-selfheal` only treat `db.lck` as live when a `pacman` process targets
+the same root; a host pacman or a pacman installing into another mounted root
+leaves the lock stale for this root.
 
 ## Sending a report
 

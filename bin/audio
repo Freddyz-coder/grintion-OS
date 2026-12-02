@@ -10,18 +10,22 @@
 set -Eeuo pipefail
 
 QUIET=0
+SUPERVISE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --session) shift ;;
+        --supervise) SUPERVISE=1; shift ;;
         --quiet) QUIET=1; shift ;;
         -h|--help)
             prog=$(basename "$0")
             cat <<EOF
-Usage: $prog [--session] [--quiet]
+Usage: $prog [--session] [--supervise] [--quiet]
 
 Start PipeWire, WirePlumber and pipewire-pulse for the current user, start a
 private D-Bus session bus if the caller did not provide one, and unmute every
-ALSA card plus the default PipeWire sink.
+ALSA card plus the default PipeWire sink. --supervise stays in the foreground
+and stops the daemons and private bus it started when they exit or the session
+is terminated.
 EOF
             exit 0
             ;;
@@ -52,6 +56,8 @@ export XDG_RUNTIME_DIR="$runtime"
 
 logfile="$runtime/grintion-audio.log"
 bus_state="$runtime/grintion-session-bus"
+started_pids=()
+started_bus=0
 
 # WirePlumber needs a D-Bus session bus. XFCE/LightDM and grintion-session
 # provide one, but Sway started directly from a console and bare startx do not.
@@ -89,6 +95,7 @@ ensure_session_bus() {
 
     printf '%s\n%s\n' "$address" "$bus_pid" > "$bus_state"
     chmod 600 "$bus_state" 2>/dev/null || true
+    started_bus=1
     DBUS_SESSION_BUS_ADDRESS="$address"
     DBUS_SESSION_BUS_PID="$bus_pid"
     export DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID
@@ -128,6 +135,7 @@ start_daemon() {
         return 0
     fi
     "$name" >>"$logfile" 2>&1 &
+    started_pids+=("$!")
 }
 
 wait_for_socket() {
@@ -200,3 +208,36 @@ else
 fi
 
 log "PipeWire audio started for uid $uid (runtime: $runtime)"
+
+# A session helper that exits immediately leaves its daemons and private bus
+# behind after logout. In supervise mode wait for the stack, then stop only the
+# processes this invocation started.
+cleanup_audio() {
+    trap - EXIT INT TERM
+    if [ "${#started_pids[@]}" -gt 0 ]; then
+        for pid in "${started_pids[@]}"; do
+            kill "$pid" 2>/dev/null || true
+        done
+    fi
+    if [ "$started_bus" -eq 1 ] && [ -n "${DBUS_SESSION_BUS_PID:-}" ]; then
+        kill "$DBUS_SESSION_BUS_PID" 2>/dev/null || true
+        rm -f "$bus_state"
+    fi
+}
+
+if [ "$SUPERVISE" -eq 1 ] && [ "${#started_pids[@]}" -gt 0 ]; then
+    trap cleanup_audio EXIT INT TERM
+    log "Supervising the audio stack for uid $uid"
+    while :; do
+        alive=0
+        for pid in "${started_pids[@]}"; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive=1
+                break
+            fi
+        done
+        [ "$alive" -eq 1 ] || break
+        sleep 5
+    done
+    warn "an audio daemon exited; stopping the remaining stack"
+fi

@@ -46,6 +46,36 @@ def load_config() -> dict:
                     cfg["window_seconds"] = int(v)
         except Exception:
             pass
+    return select_network_backend(cfg)
+
+
+def select_network_backend(cfg: dict) -> dict:
+    """Monitor only services that are enabled in this root.
+
+    A desktop install replaces /var/service/network with NetworkManager. The
+    old watchdog configuration kept checking the intentionally disabled
+    network service, restarted it, and competed with NetworkManager. When the
+    service directory exists, use the links as the source of truth; a test or
+    a partially staged root with no links keeps the configured list.
+    """
+    root = Path(os.environ.get("GRINTION_ROOT", "/"))
+    service_dir = root / "var/service"
+    if not service_dir.is_dir():
+        return cfg
+    enabled = {
+        entry.name for entry in service_dir.iterdir()
+        if entry.is_symlink() or entry.exists()
+    }
+    if not enabled:
+        return cfg
+    services = list(cfg.get("services", []))
+    if "NetworkManager" in enabled and "network" not in enabled:
+        services = [service for service in services if service != "network"]
+        if "NetworkManager" not in services:
+            services.append("NetworkManager")
+    services = [service for service in services if service in enabled]
+    cfg = dict(cfg)
+    cfg["services"] = services
     return cfg
 
 

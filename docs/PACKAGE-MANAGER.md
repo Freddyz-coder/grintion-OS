@@ -8,12 +8,13 @@ overlay, an installed disk, or a staging directory:
 garb --root /mnt install demo-hello
 ```
 
-Version 0.23.2 provides signed repository indexes, per-file SHA-256 verification,
-runtime dependency resolution, per-package transactional installs, a transaction lock, a
-durable journal, package generations and **metadata** rollback (`garb generations`),
-binary delta updates (`garb delta-create`/`delta-apply`), enforced package pins and
-holds, downgrades, mirror ranking, and an fsck command. Generation rollback does not
-restore file contents; use a filesystem snapshot for that.
+Version 0.24.0 provides signed repository indexes, per-file SHA-256 verification,
+runtime dependency resolution, staged multi-package plans, a transaction lock, a
+durable journal, package generations, and content rollback from verified cached
+archives (`garb rollback-generation`). It also provides binary delta updates
+(`garb delta-create`/`delta-apply`), enforced pins and holds, downgrades, mirror
+ranking, and an fsck command. Rollback refuses when the exact archived digest is
+unavailable; it never claims that a database-only change restored files.
 
 ---
 
@@ -33,15 +34,15 @@ restore file contents; use a filesystem snapshot for that.
 | `garb info PACKAGE [--installed]` | Show package metadata; `--installed` refuses to fall back to repository data (pacman maps this to `-Qi`). |
 | `garb clean` | Remove cached repository indexes and downloads. Native backend only. Run `garb update` before the next install. |
 | `garb generations` | List historical system package generations. |
-| `garb rollback-generation ID` | Restore the package database metadata to a previous generation. It removes files for packages added later, but does not restore old file contents; use `grintion-snapshot` for a real filesystem rollback. |
-| `garb hold [PACKAGE...]` | Hold packages to prevent automatic upgrades. |
+| `garb rollback-generation ID [--force]` | Restore changed package content and database state from cached archives whose SHA-256 matches the generation, or from the current signed index when it names the same digest. Packages added later are removed. Refuses when an exact archive is unavailable; `--force` allows removal of locally modified files. Use `grintion-snapshot` for a whole-root filesystem rollback. |
+| `garb hold [PACKAGE...]` | Hold packages against direct, dependency-selected, and `install --upgrade` changes. `garb upgrade` skips held packages. |
 | `garb unhold [PACKAGE...]` | Remove hold on packages. |
-| `garb pin SPEC` | Pin a package to a version (e.g. `openssl=3.0.12`). `garb install` refuses a different version and `garb upgrade` skips the pinned package. |
-| `garb downgrade PKG VER` | Downgrade a package to a specific version. |
+| `garb pin SPEC` | Pin a package to `version` or `version-release` (e.g. `openssl=3.0.12` or `glibc=2.38-1`). The resolver enforces the pin for explicit requests, dependencies and `install --upgrade`; `garb upgrade` skips the pinned package. |
+| `garb downgrade PKG VER` | Downgrade to an exact version from a signed index or a single verified cache archive. Honors pins and holds; overrides are explicit. |
 | `garb mirror-rank` | Measure and rank repository mirror latencies. |
 | `garb delta-create --old A --new B --out D` | Create a binary delta patch between two package versions. |
 | `garb delta-apply --old A --delta D --out B --index INDEX --key PUBKEY [--package NAME]` | Reconstruct a target package from an old package and a delta patch. The rebuilt archive must match the signed index entry; the delta's own metadata is not trusted on its own. |
-| `garb history [--limit N] [--format json]` | Show the durable transaction journal (`started`, `committed`, `rolled-back`). |
+| `garb history [--limit N] [--format json]` | Show the durable transaction journal (`started`, `committed`, or `failed` with a `partial` flag). |
 | `garb fsck [--hash] [--format json]` | Check database structure, duplicate ownership, missing/tampered files, incomplete journal records and leftover rollback backups. |
 | `garb build GARBFILE [-o DIR]` | Build one package archive from a `Garbfile`. |
 | `garb repo-build SRCDIR OUTDIR` | Build every `SRCDIR/*/Garbfile` into `OUTDIR`. |
@@ -396,13 +397,17 @@ resulting index is unsigned and useful only with `--allow-unsigned`.
    dependency is neither installed nor available fails before anything is
    written.
 2. Download (or copy) the archive and verify its SHA-256 from the index.
-3. Extract into a staging directory under `/var/lib/garb/tmp`, rejecting
-   absolute paths, `..` traversal and escaping symlinks.
+3. Extract every archive in the plan into a staging directory under
+   `/var/lib/garb/tmp`, rejecting absolute paths, `..` traversal and escaping
+   symlinks.
 4. Verify every declared file hash and mode, reject setuid/setgid files, and
-   reject files that the package does not declare.
+   reject files that the package does not declare — for the whole plan before
+   the first package is committed.
 5. Refuse the transaction when a declared path is already owned by another
-   installed package, unless `--force` is given.
-6. Move files into place, backing up any file or directory that is replaced.
+   installed package or by another package in the plan, unless `--force` is
+   given.
+6. Move each package's files into place, backing up any file or directory that
+   is replaced. This commit remains per-package.
 7. Write `/var/lib/garb/db.json` atomically with `os.replace`.
 
 If any step fails, files installed so far are removed and the backup is
@@ -412,8 +417,19 @@ files in reverse order, refuses to leave another installed package without a
 dependency, and refuses to delete a file whose current hash differs from the
 database, unless `--force` is given.
 
-A successful upgrade is not reversible: the previous file set is not kept after
-the transaction commits.
+A multi-package command is staged as one plan but committed package by package.
+If a commit fails after an earlier package succeeded, that earlier package stays
+installed; the journal records `failed` with `partial: true`. A filesystem
+snapshot is still the only single-atomic rollback for the whole root.
+
+Generation rollback restores changed packages from a cached archive whose digest
+matches the generation, or from a signed index entry with that exact digest. All
+changed archives are staged and verified before the first restore commit. If the
+exact archive is unavailable, rollback stops rather than leaving a database that
+claims a version whose files are not present. Packages absent from the target
+generation are removed after restoration; locally modified files are refused
+unless `--force` is given. Configuration and user data are not package content;
+use `grintion-snapshot` for those.
 
 ---
 
@@ -426,7 +442,9 @@ interleaving file moves and database writes.
 
 Every transaction is recorded in `/var/lib/garb/journal.jsonl` (mode 0600) with
 a transaction ID, timestamp, target root, requested packages and one of three
-states: `started`, `committed` or `rolled-back`. The record is fsynced before the
+states: `started`, `committed` or `failed`. A failed record also carries
+`partial: true` when at least one package had already committed, and
+`partial: false` when no package changed. The record is fsynced before the
 command proceeds, so a crash leaves a visible `started` entry rather than a
 silent half-install. The journal never contains file contents or passwords.
 
@@ -445,9 +463,10 @@ an empty one: `garb` fails closed because the database is the only record of
 which files belong to which package.
 
 `garb history` prints the last 20 records by default; `--limit 0` prints all of
-them. This is an audit trail, not a rollback mechanism. Filesystem snapshots and
-versioned package generations are Phase 3 and Phase 7 work in
-[ROADMAP.md](ROADMAP.md).
+them. It is an audit trail, not a rollback mechanism. `garb rollback-generation`
+restores package content, but it is not a filesystem snapshot and does not
+restore configuration or user data. Use `grintion-snapshot` for a whole-root
+rollback.
 
 ---
 
@@ -457,6 +476,11 @@ versioned package generations are Phase 3 and Phase 7 work in
 - No sandbox: installation runs as root and writes directly to the target root.
 - No per-package signature. Trust is anchored in the repository index key.
 - Delta updates, version pinning, holds and downgrades are native-backend features; external pacman/apk backends do not implement them.
+- Content rollback needs the exact archive bytes recorded in the target
+  generation. The repository cache keeps replaced archives under
+  `.archive-history/<sha256>/`; `garb clean` removes them. Without a cached
+  archive or a signed index naming the same digest, rollback refuses instead of
+  restoring a different build. A snapshot is the only whole-root rollback.
 - Indexes expire (30 days by default) and are refused after replay. A repository
   must be re-indexed and re-signed before the expiry window closes.
 - No automatic updates or background service.

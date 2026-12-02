@@ -47,13 +47,25 @@ B: KEY=70000 0 0 0 0
 """
 
 
-def run_pointer(tmp_path: Path, devices: str = DEVICES, *args: str) -> subprocess.CompletedProcess:
+def run_pointer(
+    tmp_path: Path,
+    devices: str = DEVICES,
+    *args: str,
+    vm: bool = True,
+    vendor: str | None = None,
+    product: str | None = None,
+) -> subprocess.CompletedProcess:
     source = tmp_path / "devices"
     source.write_text(devices)
+    dmi = tmp_path / "dmi"
+    dmi.mkdir(exist_ok=True)
+    (dmi / "sys_vendor").write_text(vendor or ("QEMU\n" if vm else "Dell Inc.\n"))
+    (dmi / "product_name").write_text(product or "Standard PC\n")
     env = os.environ.copy()
     env["GRINTION_INPUT_DEVICES"] = str(source)
     env["GRINTION_UDEV_RULES_DIR"] = str(tmp_path / "rules")
     env["GRINTION_POINTER_MARKER"] = str(tmp_path / "marker")
+    env["GRINTION_DMI_DIR"] = str(dmi)
     return subprocess.run(
         [str(POINTER), *args],
         capture_output=True,
@@ -136,6 +148,33 @@ def test_duplicate_relative_mouse_is_ignored_when_tablet_exists(tmp_path: Path) 
     assert 'ENV{LIBINPUT_IGNORE_DEVICE}="1"' in rule
     assert "QEMU USB Tablet" not in rule
     assert (tmp_path / "marker").is_file()
+
+
+def test_bare_metal_abs_touchscreen_does_not_suppress_relative_mouse(tmp_path: Path) -> None:
+    # An ABS-only input device can be a real single-touch touchscreen. Without
+    # a positive VM DMI signature, pointer-sync must leave the relative mouse
+    # alone instead of treating every touchscreen as a duplicate VM pointer.
+    result = run_pointer(tmp_path, DEVICES, "--no-reload", vm=False)
+    assert result.returncode == 0, result.stderr
+    assert "keeping relative pointer" in result.stdout
+    rules = tmp_path / "rules" / "99-grintion-pointer-sync.rules"
+    assert not rules.exists()
+
+
+def test_microsoft_surface_is_not_mistaken_for_hyperv(tmp_path: Path) -> None:
+    # Microsoft Corporation is both the Hyper-V vendor and the Surface vendor.
+    # Only the "Virtual Machine" product signature identifies a Hyper-V guest.
+    result = run_pointer(
+        tmp_path,
+        DEVICES,
+        "--no-reload",
+        vm=False,
+        vendor="Microsoft Corporation\n",
+        product="Surface Laptop 5\n",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "keeping relative pointer" in result.stdout
+    assert not (tmp_path / "rules" / "99-grintion-pointer-sync.rules").exists()
 
 
 def test_multiword_zero_abs_line_is_not_treated_as_absolute_pointer(tmp_path: Path) -> None:

@@ -7,7 +7,7 @@ indexes.
 
 **Minimal - Independent - Secure - Stable** (MISS)
 
-- **Version:** 0.23.2 — *Installer safety refusals · honest security claims · audited fixes*
+- **Version:** 0.24.0 — *Audit completion · enforced USB blocking · verified build inputs*
 - **Architecture:** x86_64
 - **Boot:** BIOS and UEFI (Limine 8.7.0)
 - **Kernel:** Linux 6.12.114 built from kernel.org source with a hardening
@@ -17,16 +17,14 @@ indexes.
 - **GUI & Desktop:** Streamlined console prompt for pre-installation, maintenance, and setup. Desktop packages and GPU drivers install with `grintion-desktop` or `garb`. XFCE, i3, KDE Plasma (Wayland/SDDM), LXQt (LightDM/X11) and Sway are verified in QEMU/KVM; GNOME is refused because `gnome-session` 51 requires the systemd user session manager
 - **Audio:** HDA and USB audio are built into the kernel; desktop profiles install PipeWire, WirePlumber, firmware and the PulseAudio compatibility daemon. A shared session helper starts the stack, starts a private session bus when needed and unmutes every detected ALSA card plus the default PipeWire sink; it is used by the X11 hook and by XDG autostart for Wayland desktops. Playback is verified end-to-end on XFCE with QEMU audio capture; see [docs/VM-GUEST.md](docs/VM-GUEST.md) for VM host-audio setup
 
-0.23.2 is a correctness and safety release based on the repository audit. The
-installer now refuses combinations that would destroy an existing home,
-validates partitioning and encryption requests before writing a disk, and marks
-recovery entries correctly. Desktop uninstall protects base packages,
-`grintion-config user add` creates a complete account, the DNS leak test no
-longer reports a fake pass, and USB/security output no longer claims enforcement
-that is not present. Package pinning, version comparison, key generation,
-scanner conditions, SBOM metadata, network profile handling, integrity
-ownership checks and boot fallback behavior are repaired. See
-[CHANGELOG.md](CHANGELOG.md).
+0.24.0 completes the repository audit remediation. USB mass-storage blocking
+is now enforced by udev and USBGuard instead of reported from a configuration
+flag; kernel and pacman database inputs are checked against signed or pinned
+checksums; package rollback records provenance and refuses mismatched archives;
+installed systems no longer retain public fallback resolvers; and the serial
+console is opt-in. Installer safety, desktop uninstall, target-root accounts,
+network profiles, boot fallback, audit rules and the documentation were
+corrected alongside the security controls. See [CHANGELOG.md](CHANGELOG.md).
 
 0.23.0 turns privacy into a broader shipped default instead of a networking
 feature. Vim's history and swap files, Python/Node/SQLite/psql/mysql/redis/gdb
@@ -106,7 +104,7 @@ the default. See [CHANGELOG.md](CHANGELOG.md) and
 
 See [docs/COMMANDS.md](docs/COMMANDS.md) and [CHANGELOG.md](CHANGELOG.md).
 
-Grintion-OS 0.23.2 is built from this tree. Release ISO images are published on
+Grintion-OS 0.24.0 is built from this tree. Release ISO images are published on
 GitHub Releases; there is no hosted binary package repository. Build the ISO,
 or install the prerequisites and run `make`. Release artifacts can be signed
 with `make sign-release` and verified with `bin/release-verify` (see
@@ -124,11 +122,11 @@ with `make sign-release` and verified with `bin/release-verify` (see
 | Laptop hardware | DMI is matched against a vendor matrix for Lenovo, HP, Dell, Acer, Asus, MSI and Samsung laptop families. `grintion-driver-select` loads the matching ACPI/WMI/EC platform modules, selects Wi-Fi, storage, audio and port drivers, and installs the missing firmware, UCM and SOF packages automatically. See [docs/HARDWARE-FIRMWARE.md](docs/HARDWARE-FIRMWARE.md). |
 | Desktop & GUI | Boots to a clean prompt for pre-installation and configuration. Graphical desktop environments and GPU drivers can be pre-installed with `grintion-install --desktop` or installed on-demand with `grintion-desktop`. XFCE, i3, KDE Plasma (Wayland/SDDM), LXQt (LightDM/X11) and Sway were rendered in QEMU/KVM; GNOME is refused because `gnome-session` 51 requires systemd. |
 | Audio | HDA and USB audio are built into the kernel. Desktop profiles install PipeWire, WirePlumber, firmware and ALSA tools. The shared `grintion-audio` helper is started by the X11 hook or XDG autostart, and unmutes every detected ALSA card; WirePlumber enumerates real sinks through udev instead of a hard-coded `plughw:0,0`. PipeWire playback was captured on the XFCE QEMU probe. Direct ALSA is only usable after PipeWire releases the PCM. |
-| Services | runit supervises two local gettys, a serial getty, networking (dhcpcd or NetworkManager), the nftables firewall, syslogd, optional display manager, and a local hook. |
+| Services | runit supervises two local gettys, an optional serial getty, networking (dhcpcd or NetworkManager), the nftables firewall, syslogd, optional display manager, and a local hook. |
 | Accounts | root logs in on the live image. The installer creates one administrative user in `wheel`; root stays locked unless `--root-password-stdin` is used. |
 | Packages | `garb` installs, removes, upgrades and verifies packages via native Ed25519-signed repositories or delegating to the bundled `pacman` backend for the dated Arch snapshot. |
 | Persistence | `grintion-persist` creates a LUKS2-encrypted partition labelled `GRINTION_PERSIST` (plain ext4 only with `--no-encrypt`); the live init unlocks it with a passphrase and mounts the inner ext4 filesystem as the overlay upper layer. |
-| Hardening | Kernel configuration fragment, restricted `/proc` and `dmesg`, ASLR, Yama ptrace, AppArmor mandatory access control compiled into the kernel and loaded by the `apparmor` service at boot (six daemon profiles), read-only `aa-status`/`aa-unconfined` reporting, Bubblewrap application sandboxing, a new-device USB authorization default (mass-storage blocking is not yet enforced), a working `auditd` with focused rules and sudo I/O trails, mode-aware file integrity verification (`grintion-integrity`), and fail-closed security profiles (`workstation`, `server`, `kiosk`, `air-gapped`). `grintion-security set` applies the firewall, AppArmor and USB policy before writing profile state and rolls back on failure. The `air-gapped` profile also enables a supervised network-lockdown service that holds every non-loopback interface down, flushes its addresses and soft-blocks all radios; compliance checks the live interface state and the nftables output policy. X11 starts without TCP or abstract-socket listeners and requires a per-session cookie; `grintion-security-report` flags an exposed X server. Privacy is the default rather than an opt-in command: wired and Wi-Fi links use a stable random locally administered MAC per network (opt into a fresh address each boot with `mac_randomize = true`, or keep the hardware address with `false`), interactive shell history and the state of Vim, Python, Node, SQLite, GDB and common database clients are RAM-backed under `/dev/shm` instead of `$HOME` dotfiles, DHCP does not advertise the hostname, core dumps are disabled, IPv6 temporary and RFC 7217 stable-privacy addresses are enabled, and `drop_inbound` answers only diagnostic ICMP types instead of timestamp queries. |
+| Hardening | Kernel configuration fragment, restricted `/proc` and `dmesg`, ASLR, Yama ptrace, AppArmor mandatory access control compiled into the kernel and loaded by the `apparmor` service at boot (six daemon profiles), read-only `aa-status`/`aa-unconfined` reporting, Bubblewrap application sandboxing, udev and USBGuard mass-storage blocking with HID still allowed, a working `auditd` with focused rules and sudo I/O trails, mode-aware file integrity verification (`grintion-integrity`), and fail-closed security profiles (`workstation`, `server`, `kiosk`, `air-gapped`). `grintion-security set` applies the firewall, AppArmor and USB policy before writing profile state and rolls back on failure. The `air-gapped` profile also enables a supervised network-lockdown service that holds every non-loopback interface down, flushes its addresses and soft-blocks all radios; compliance checks the live interface state and the nftables output policy. X11 starts without TCP or abstract-socket listeners and requires a per-session cookie; `grintion-security-report` flags an exposed X server. Privacy is the default rather than an opt-in command: wired and Wi-Fi links use a stable random locally administered MAC per network (opt into a fresh address each boot with `mac_randomize = true`, or keep the hardware address with `false`), interactive shell history and the state of Vim, Python, Node, SQLite, GDB and common database clients are RAM-backed under `/dev/shm` instead of `$HOME` dotfiles, DHCP does not advertise the hostname, core dumps are disabled, IPv6 temporary and RFC 7217 stable-privacy addresses are enabled, and `drop_inbound` answers only diagnostic ICMP types instead of timestamp queries. |
 | Configuration | Single unified system tool (`grintion-config`) for timezones, locales, keymaps, hostnames, user accounts, power governors, and background services. |
 | Resilience | Watchdog service supervision with crash backoff, atomic package generations and rollback (`garb generations`), Btrfs snapshots with safer rollback and retention, boot-health auto-revert, automated self-healing (`grintion-selfheal`) and diagnosis (`grintion-doctor`). |
 
@@ -230,6 +228,12 @@ Build the demo repository from this tree:
 ```sh
 make packages          # output/packages + unsigned index
 ```
+
+A multi-package install stages and verifies the entire plan before the first
+commit, but commits each package separately; the journal records a failed
+transaction with `partial: true` if an earlier package already committed.
+Generation rollback restores package content from archives whose SHA-256 matches
+the recorded generation and refuses when the exact archive is unavailable.
 
 Signing, the on-disk format, the threat model and delegation details are in
 [docs/PACKAGE-MANAGER.md](docs/PACKAGE-MANAGER.md).
@@ -360,11 +364,11 @@ path to a from-source bootstrap later. Do not describe the image as
 
 ## Support matrix
 
-| Feature | 0.23.2 |
+| Feature | 0.24.0 |
 | --- | --- |
 | x86_64 BIOS boot | Yes, tested in QEMU. Bare-metal lab logs are not published; see [docs/VERIFICATION.md](docs/VERIFICATION.md). |
 | x86_64 UEFI boot | Yes, tested in QEMU with OVMF. Bare-metal lab logs are not published; see [docs/VERIFICATION.md](docs/VERIFICATION.md). |
-| Bare-metal hardware | No new bare-metal probe was run for 0.23.2. A 0.21.0 host probe on a Lenovo IdeaPad Flex 5 16ABR8 verified DMI detection, HCL coverage and driver/firmware selection without changing disks. No bare-metal install or reboot was performed; the QEMU installer tests exercise the install path. See [docs/VERIFICATION.md](docs/VERIFICATION.md). |
+| Bare-metal hardware | No new bare-metal probe was run for 0.24.0. A 0.21.0 host probe on a Lenovo IdeaPad Flex 5 16ABR8 verified DMI detection, HCL coverage and driver/firmware selection without changing disks. No bare-metal install or reboot was performed; the QEMU installer tests exercise the install path. See [docs/VERIFICATION.md](docs/VERIFICATION.md). |
 | 32-bit userspace | Yes on 64-bit machines through `CONFIG_IA32_EMULATION` and `grintion-install --compat32`; 32-bit-only CPUs are refused by the x86_64 image. See [docs/MULTIARCH.md](docs/MULTIARCH.md). |
 | Secure Boot | Supported via local MOK keys (`grintion-secureboot`) & UKI (`grintion-uki`); pre-enrolled Microsoft 3rd-party CA shim is not bundled (see [docs/SECURE-BOOT.md](docs/SECURE-BOOT.md)) |
 | ARM64 | Build scripts are x86_64-only |
@@ -376,7 +380,7 @@ path to a from-source bootstrap later. Do not describe the image as
 | Storage | NVMe over PCIe, SATA AHCI, UFS, SDHCI and Realtek RTSX card readers are in the kernel contract; card-reader and removable-media modules are selected from detected hardware |
 | Ports | USB4/Thunderbolt 3 and 4, USB-C UCSI and DisplayPort alternate mode, USB 3.x/2.0, HDMI/DisplayPort, SD/microSD readers and 3.5 mm audio are covered |
 | Disk encryption | Supported; LUKS2 root (`--encrypt`), encrypted swap (`/etc/sv/cryptswap`), encrypted `/home` (`--encrypt-home`) via `grintion-install`, and LUKS2 live persistence via `grintion-persist` |
-| Snapshots / rollback | Supported; Btrfs root snapshots and rollback (`grintion-snapshot`), boot failure auto-rollback (`grintion-boot-health`), and package generations (`garb generations` / `rollback-generation`) |
+| Snapshots / rollback | Supported; Btrfs root snapshots and rollback (`grintion-snapshot`), boot failure auto-rollback (`grintion-boot-health`), and package generations with content restoration from verified cached archives (`garb generations` / `rollback-generation`). Package rollback refuses if the exact archive digest is unavailable; a snapshot is the whole-root atomic path. |
 | Package installation | Supported; dual backends (`garb` native signed repo & bundled `pacman` with the dated Arch snapshot). The image ships the snapshot sync databases, so direct `pacman -S` works without a separate `-Sy`. Seeded packages own their complete shared-library sets and unowned udev/desktop data is pruned, so Firefox and desktop installs do not fail on file conflicts or missing `.so` files. |
 | Hosted binary repository | **No repository is hosted.** Release channels, delta updates and signed index metadata exist as tooling; the README does not claim a public server. |
 | Signed release artifacts | Tooling and a tag-triggered release workflow exist. Released images are unsigned because no release key is available; verify their SHA-256. `build/sign-release.sh` signs `SHA256SUMS` and `BUILD-INFO`, verified via `grintion-release-verify` (see [docs/REPO-KEY-CEREMONY.md](docs/REPO-KEY-CEREMONY.md)) |

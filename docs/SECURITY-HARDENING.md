@@ -9,9 +9,9 @@ Grintion-OS supports four system security profiles managed via `grintion-securit
 | Profile | Target Environment | Firewall Policy | AppArmor Mode | USB Policy | Network | Audit Trail |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`workstation`** | Desktop / Workstation | Drop unsolicited inbound | Enforce shipped daemon profiles | Allowed | Enabled | Enabled (`auditd`) |
-| **`server`** | Hardened Headless Server | Strict inbound drop; no service ports opened by default | Enforce all | New devices unauthorized (no mass-storage enforcement) | Enabled | Enabled (`auditd`) |
-| **`kiosk`** | Display / Single-app Kiosk | Strict inbound drop | Enforce all | New devices unauthorized (no mass-storage enforcement) | Enabled | Enabled (`auditd`) |
-| **`air-gapped`** | Offline / Classified | Drop all network traffic | Enforce all | New devices unauthorized (no mass-storage enforcement) | Disabled (interfaces held down, radios blocked) | Enabled (`auditd`) |
+| **`server`** | Hardened Headless Server | Strict inbound drop; no service ports opened by default | Enforce all | udev + USBGuard block mass storage; HID allowed | Enabled | Enabled (`auditd`) |
+| **`kiosk`** | Display / Single-app Kiosk | Strict inbound drop | Enforce all | udev + USBGuard block mass storage; HID allowed | Enabled | Enabled (`auditd`) |
+| **`air-gapped`** | Offline / Classified | Drop all network traffic | Enforce all | udev + USBGuard block mass storage; HID allowed | Disabled (interfaces held down, radios blocked) | Enabled (`auditd`) |
 
 The security profile can be chosen during installation via `grintion-install --security-profile <PROF>` and inspected at any time with `grintion-security status` or `grintion-security-report`.
 
@@ -126,8 +126,16 @@ same package, and `cmp` is required for `zcmp`.
 
 ## 7. USB & Thunderbolt Protection (`grintion-usb`)
 
-- USBGuard is **not enabled by default and ships no policy**. The tracked service and rules file are placeholders for the pending USBGuard work.
-- `grintion-usb block-data` sets root-hub `authorized_default=0`, so devices attached from then on start unauthorized. It does **not** revoke an already-connected mass-storage device, does not distinguish HID from storage, and is not a class-based USBGuard policy. The status output and the security profile text say so; do not treat this flag as mass-storage blocking.
+- `grintion-usb block-data` installs a udev rule and a USBGuard policy that
+  deny interface class `08` (mass storage), deauthorizes storage devices that
+  are already connected, and sets root hubs to leave new devices unauthorized.
+  HID, hub, video and smart-card interfaces stay allowed.
+- `grintion-usb status` reports the installed udev rule, USBGuard policy,
+  connected storage devices and their authorization state. Enforcement is only
+  reported when all three agree.
+- The `server`, `kiosk` and `air-gapped` profiles apply this policy and verify
+  it before writing profile state. `grintion-security-report` distinguishes an
+  installed policy from a running USBGuard daemon.
 - Supports manual device authorization and revocation (`grintion-usb authorize <DEV>`).
 
 ## 8. Secrets Vault & Trust Store (`grintion-vault`)
@@ -261,6 +269,9 @@ The following remain observable by design or by protocol:
   TLS and package signature checks.
 - DNS is sent to the configured resolvers in plaintext unless the user chooses
   an encrypted resolver; the DHCP-provided servers are used first.
+- Saved Wi-Fi pre-shared keys are stored in root-only mode-0600 files under
+  `/etc/grintion` and `saved-networks.d`; they are not encrypted at rest. A root
+  compromise or a backup of `/etc` exposes them.
 - Auditd, sudo I/O logs, service logs, `wtmp` and the firewall counters are
   retained intentionally as a security trail. They are not cleared at boot.
 - Root can read DMI UUIDs, disk serial numbers and the stable MAC seed. Disk

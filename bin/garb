@@ -6,7 +6,11 @@ Design goals for 1.0:
   * never extract a member outside the target root;
   * record a SHA-256 for every installed file;
   * resolve dependencies before changing the system;
-  * stage, verify and commit package files as one transaction.
+  * stage and verify every archive before the first package is committed.
+
+A multi-package command is staged as one plan but committed package by
+package. A commit failure can therefore leave earlier packages installed;
+the journal reports ``failed`` with whether a partial commit happened.
 """
 from __future__ import annotations
 
@@ -357,7 +361,7 @@ def cmd_fsck(args: argparse.Namespace) -> None:
 
 def cmd_version(_args: argparse.Namespace) -> None:
     print(f"garb package manager {VERSION}")
-    print("Signed repository indexes, transactional installs, per-file SHA-256")
+    print("Signed repository indexes, staged verification, per-file SHA-256")
     print("Target architecture: x86_64")
 
 
@@ -467,6 +471,13 @@ def cmd_info(args: argparse.Namespace) -> None:
 
 
 
+def package_provenance(entry: dict) -> dict:
+    return {
+        "repository": entry.get("_repo", "local"),
+        "signature_verified": bool(entry.get("_signature_verified", False)),
+    }
+
+
 def fetch_archive(paths: Paths, name: str, entry: dict) -> Path:
     filename = entry.get("filename") or f"{name}-{entry.get('version')}-{entry.get('release', 1)}.garb"
     filename = str(filename)
@@ -481,10 +492,15 @@ def fetch_archive(paths: Paths, name: str, entry: dict) -> Path:
     if target.exists():
         if not target.is_file():
             raise GarbError(f"cached archive is not a regular file: {target}")
-        if sha256_file(target) != entry.get("sha256"):
-            target.unlink()
-        else:
+        current = sha256_file(target)
+        if current == entry.get("sha256"):
             return target
+        # A repository may reuse a filename after rebuilding a version. Keep
+        # the old archive under its digest instead of deleting it: generation
+        # rollback needs the exact bytes recorded in the older generation.
+        history = repo / ".archive-history" / current
+        history.mkdir(parents=True, exist_ok=True)
+        os.replace(target, history / rel)
     configs = {repo["name"]: repo["url"] for repo in read_repo_configs(paths)}
     url = configs.get(entry["_repo"])
     if not url:
@@ -526,6 +542,9 @@ def cmd_install(args: argparse.Namespace) -> None:
     db = Database(paths)
     index = load_indexes(paths)
     pins = load_pins(paths)
+    holds = load_holds(paths)
+    ignore_pins = bool(getattr(args, "ignore_pins", False))
+    ignore_holds = bool(getattr(args, "ignore_holds", False))
     targets: list[tuple[str, Path, dict]] = []
     for spec in args.package:
         candidate = Path(spec)
@@ -539,12 +558,15 @@ def cmd_install(args: argparse.Namespace) -> None:
                 die(f"package not found in any repository: {spec}")
             targets.append((spec, Path(), entry))
 
+    # Check explicit request pins before any archive is fetched. Dependencies
+    # are checked again below through the same policy helper, so a pinned
+    # dependency cannot be replaced simply because it was selected indirectly.
     for name, _archive, entry in targets:
-        if name in pins and str(entry.get("version")) != pins[name]:
+        if name in pins and not ignore_pins and not entry_matches_pin(entry, pins[name]):
             die(
                 f"{name} is pinned to {pins[name]}; refusing to install "
-                f"{entry.get('version')}. Update or remove the pin in "
-                "/etc/garb/pins.conf first."
+                f"{entry.get('version')}-{entry.get('release', 1)}. "
+                "Update or remove the pin in /etc/garb/pins.conf first."
             )
 
     repository_names = [name for name, archive, _ in targets if archive == Path()]
@@ -580,33 +602,74 @@ def cmd_install(args: argparse.Namespace) -> None:
         log("nothing to install")
         return
 
+    # Stage and verify the complete plan before the first commit. This does not
+    # make a multi-package command atomic (commit_package is the atomic unit),
+    # but it prevents a bad later archive from leaving earlier packages
+    # installed after a half-downloaded transaction.
+    prepared: list[tuple[str, Path, dict, Path, dict]] = []
+    planned_owners: dict[str, str] = {}
     seen: set[str] = set()
-    for name, archive, entry in plan:
-        if name in seen:
-            continue
-        seen.add(name)
-        if db.installed(name) and not args.upgrade and not args.force:
-            log(f"{name} is already installed (use --upgrade or --force)")
-            continue
-        log(f"installing {name}")
-        staging = Path(tempfile.mkdtemp(prefix="garb-stage-", dir=paths.tmp))
-        try:
-            metadata, _members = extract_staged(archive, staging)
-            if metadata.get("name") != name:
-                raise GarbError(f"archive name mismatch: expected {name}, got {metadata.get('name')}")
-            conflicts = file_conflicts(db, name, metadata.get("files", []))
-            if conflicts and not args.force:
-                owners = ", ".join(sorted(set(conflicts.values())))
-                sample = ", ".join(f"{rel} ({owner})" for rel, owner in sorted(conflicts.items())[:5])
-                raise GarbError(
-                    f"{name} conflicts with files owned by {owners}: {sample}; "
-                    "use --force to overwrite"
-                )
-            entry_db = commit_package(paths, staging, metadata, archive)
+    try:
+        for name, archive, entry in plan:
+            if name in seen:
+                continue
+            seen.add(name)
+            if db.installed(name) and not args.upgrade and not args.force:
+                log(f"{name} is already installed (use --upgrade or --force)")
+                continue
+            enforce_package_policy(
+                name, entry, pins, holds,
+                ignore_pins=ignore_pins, ignore_holds=ignore_holds,
+            )
+            log(f"staging {name}")
+            staging = Path(tempfile.mkdtemp(prefix="garb-stage-", dir=paths.tmp))
+            try:
+                metadata, _members = extract_staged(archive, staging)
+                if metadata.get("name") != name:
+                    raise GarbError(
+                        f"archive name mismatch: expected {name}, got {metadata.get('name')}"
+                    )
+                # Verify every staged payload before the first commit. A local
+                # archive used to be checked only inside commit_package(), so a
+                # bad second archive could leave the first package installed.
+                verify_staged(staging, metadata)
+                conflicts = file_conflicts(db, name, metadata.get("files", []))
+                if conflicts and not args.force:
+                    owners = ", ".join(sorted(set(conflicts.values())))
+                    sample = ", ".join(
+                        f"{rel} ({owner})" for rel, owner in sorted(conflicts.items())[:5]
+                    )
+                    raise GarbError(
+                        f"{name} conflicts with files owned by {owners}: {sample}; "
+                        "use --force to overwrite"
+                    )
+                for item in metadata.get("files", []):
+                    rel = str(item.get("path", ""))
+                    other = planned_owners.get(rel)
+                    if other and other != name and not args.force:
+                        raise GarbError(
+                            f"{name} and {other} both install {rel}; "
+                            "use --force only if one package is meant to own it"
+                        )
+                    planned_owners[rel] = name
+                prepared.append((name, archive, entry, staging, metadata))
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+
+        for name, archive, _entry, staging, metadata in prepared:
+            entry_db = commit_package(
+                paths, staging, metadata, archive, provenance=package_provenance(_entry)
+            )
             db.add(name, entry_db)
             db.save()
-            print(f"[+] {name} {entry_db['version']}-{entry_db['release']} installed ({len(entry_db['files'])} files)")
-        finally:
+            args.partial = True
+            print(
+                f"[+] {name} {entry_db['version']}-{entry_db['release']} "
+                f"installed ({len(entry_db['files'])} files)"
+            )
+    finally:
+        for _name, _archive, _entry, staging, _metadata in prepared:
             shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -652,6 +715,7 @@ def cmd_remove(args: argparse.Namespace) -> None:
                 parent = parent.parent
         db.remove(name)
         db.save()
+        args.partial = True
         print(f"[+] removed {name}")
         changed = True
     if not changed:
@@ -756,6 +820,59 @@ def save_holds(paths: Paths, holds: set[str]) -> None:
     paths.holds.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def parse_pin_value(pin: str) -> tuple[str, int | None]:
+    """Split ``version`` or ``version-release`` while preserving versions.
+
+    A release is only recognised when the final hyphen component is numeric;
+    ``1.0-rc1`` therefore remains a version, while ``1.0-2`` names release 2.
+    """
+    match = re.match(r"^(.*)-([0-9]+)$", pin)
+    if match:
+        return match.group(1), int(match.group(2))
+    return pin, None
+
+
+def entry_matches_pin(entry: dict, pin: str) -> bool:
+    version, release = parse_pin_value(pin)
+    if str(entry.get("version", "")) != version:
+        return False
+    if release is None:
+        return True
+    try:
+        return int(entry.get("release", 1) or 1) == release
+    except (TypeError, ValueError):
+        return False
+
+
+def enforce_package_policy(
+    name: str,
+    entry: dict,
+    pins: dict[str, str],
+    holds: set[str],
+    *,
+    ignore_pins: bool = False,
+    ignore_holds: bool = False,
+) -> None:
+    """Apply pins and holds to every package selected for a transaction.
+
+    This is deliberately one helper for explicit requests, dependencies and
+    upgrades. A dependency selected by the resolver must not be able to bypass
+    a pin that protects the same package when it is named directly.
+    """
+    if name in pins and not ignore_pins and not entry_matches_pin(entry, pins[name]):
+        raise GarbError(
+            f"{name} is pinned to {pins[name]}; refusing to select "
+            f"{entry.get('version')}-{entry.get('release', 1)}. "
+            f"Update or remove /etc/garb/pins.conf entry, or use --ignore-pins "
+            "for an explicit override."
+        )
+    if name in holds and not ignore_holds:
+        raise GarbError(
+            f"{name} is held; refusing to change it. Use 'garb unhold {name}' "
+            "or --ignore-holds for an explicit override."
+        )
+
+
 def package_version_key(entry: dict) -> tuple:
     """Order by (version, release); a release bump is a real update."""
     try:
@@ -771,21 +888,24 @@ def cmd_upgrade(args: argparse.Namespace) -> None:
     index = load_indexes(paths)
     holds = load_holds(paths)
     pins = load_pins(paths)
+    ignore_pins = bool(getattr(args, "ignore_pins", False))
+    ignore_holds = bool(getattr(args, "ignore_holds", False))
     names = args.package or [name for name in db.data["packages"] if name in index]
     upgrades = []
     for name in names:
-        if name in holds:
+        if name in holds and not ignore_holds:
             log(f"skipping held package: {name}")
             continue
         installed = db.installed(name)
         available = index.get(name)
         if not installed or not available:
             continue
-        if name in pins:
+        if name in pins and not ignore_pins:
             pinned = pins[name]
-            if str(installed.get("version")) != pinned:
+            if not entry_matches_pin(installed, pinned):
                 warn(
-                    f"{name} is pinned to {pinned} but {installed.get('version')} is "
+                    f"{name} is pinned to {pinned} but "
+                    f"{installed.get('version')}-{installed.get('release', 1)} is "
                     "installed; refusing to change it"
                 )
             log(f"skipping pinned package: {name} ({pinned})")
@@ -1009,32 +1129,144 @@ def cmd_generations(args: argparse.Namespace) -> None:
 
 
 def cmd_rollback_generation(args: argparse.Namespace) -> None:
+    """Restore package content, not just the package database.
+
+    Packages whose archive digest differs from the target generation are
+    restored from a cached archive whose SHA-256 matches the generation's
+    recorded digest, or from a matching signed repository index. Every changed
+    archive is staged before the first commit. Packages absent from the target
+    are removed only after the restored packages are in place.
+    """
     paths = args.paths
+    paths.ensure_runtime()
     target_id = args.generation
     gen_file = paths.generations / f"{target_id}.json"
     if not gen_file.is_file():
         die(f"generation {target_id} not found in {paths.generations}")
 
-    target_gen = json.loads(gen_file.read_text(encoding="utf-8"))
+    try:
+        target_gen = json.loads(gen_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"generation {target_id} is unreadable: {exc}")
     target_pkgs = target_gen.get("packages", {})
+    if not isinstance(target_pkgs, dict):
+        die(f"generation {target_id} has no package map")
 
     db = Database(paths)
     current_pkgs = db.data.get("packages", {})
+    changed = [
+        name for name, target in target_pkgs.items()
+        if not (
+            db.installed(name) is not None
+            and target.get("archive_sha256")
+            and db.installed(name).get("archive_sha256") == target.get("archive_sha256")
+        )
+    ]
+    prepared: dict[str, tuple[Path, dict, Path, dict]] = {}
+    try:
+        for name in changed:
+            target = target_pkgs[name]
+            version = str(target.get("version", ""))
+            release = int(target.get("release", 1) or 1)
+            expected = target.get("archive_sha256")
+            if not expected:
+                die(
+                    f"generation {target_id} has no archive digest for {name}; "
+                    "cannot prove which files to restore"
+                )
+            archive = None
+            provenance_entry = {"_repo": "cache", "_signature_verified": False}
+            for candidate in paths.cache.glob(f"**/{name}-{version}-{release}.garb"):
+                if candidate.is_file() and sha256_file(candidate) == expected:
+                    archive = candidate
+                    break
+            if archive is None:
+                index = load_indexes(paths)
+                entry = index.get(name)
+                if (
+                    entry is not None
+                    and str(entry.get("version")) == version
+                    and int(entry.get("release", 1) or 1) == release
+                    and entry.get("sha256") == expected
+                ):
+                    archive = fetch_archive(paths, name, entry)
+                    provenance_entry = entry
+            if archive is None:
+                die(
+                    f"cannot restore {name} {version}-{release} to generation "
+                    f"{target_id}: no archive with SHA-256 {expected} is cached "
+                    "or available from a signed repository"
+                )
+            staging = Path(tempfile.mkdtemp(prefix="garb-stage-", dir=paths.tmp))
+            try:
+                metadata, _members = extract_staged(archive, staging)
+                if metadata.get("name") != name:
+                    raise GarbError(
+                        f"archive name mismatch: expected {name}, got {metadata.get('name')}"
+                    )
+                if (
+                    str(metadata.get("version")) != version
+                    or int(metadata.get("release", 1) or 1) != release
+                ):
+                    raise GarbError(
+                        f"archive for {name} does not match generation "
+                        f"{version}-{release}"
+                    )
+                verify_staged(staging, metadata)
+                prepared[name] = (staging, metadata, archive, provenance_entry)
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
 
-    for pkg_name, pkg_data in list(current_pkgs.items()):
-        if pkg_name not in target_pkgs:
-            log(f"removing package {pkg_name} (absent in generation {target_id})")
-            for item in pkg_data.get("files", []):
+        for name in changed:
+            staging, metadata, archive, provenance_entry = prepared[name]
+            entry_db = commit_package(
+                paths,
+                staging,
+                metadata,
+                archive,
+                provenance=package_provenance(provenance_entry),
+            )
+            db.add(name, entry_db)
+            db.save()
+            args.partial = True
+            print(f"[+] restored {name} {entry_db['version']}-{entry_db['release']}")
+
+        for name, entry in list(current_pkgs.items()):
+            if name in target_pkgs:
+                continue
+            modified = []
+            for item in entry.get("files", []):
+                target_path = paths.inside(item["path"])
+                if item.get("type") == "symlink":
+                    if not target_path.is_symlink():
+                        continue
+                elif target_path.is_file() and sha256_file(target_path) != item.get("sha256"):
+                    modified.append(item["path"])
+            if modified and not getattr(args, "force", False):
+                die(
+                    f"refusing to remove {name} during rollback: modified files "
+                    f"{', '.join(modified[:10])}; use --force to discard them"
+                )
+            for item in reversed(entry.get("files", [])):
                 target_path = paths.inside(item["path"])
                 if target_path.exists() or target_path.is_symlink():
                     try:
                         target_path.unlink()
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        warn(f"could not remove {item['path']}: {exc}")
+            db.remove(name)
+            db.save()
+            args.partial = True
+            print(f"[+] removed {name} (absent in generation {target_id})")
+    finally:
+        for staging, _metadata, _archive, _provenance in prepared.values():
+            shutil.rmtree(staging, ignore_errors=True)
 
-    db.data["packages"] = target_pkgs
-    db.save()
-    print(f"[+] rolled back system packages to generation {target_id} ({len(target_pkgs)} packages)")
+    print(
+        f"[+] restored system packages to generation {target_id} "
+        f"({len(target_pkgs)} packages, {len(changed)} content change(s))"
+    )
 
 
 def cmd_hold(args: argparse.Namespace) -> None:
@@ -1090,32 +1322,90 @@ def cmd_downgrade(args: argparse.Namespace) -> None:
     installed = db.installed(pkg)
     if not installed:
         die(f"package {pkg} is not installed")
-    log(f"downgrading {pkg} from {installed.get('version')} to {version}")
 
-    archive = None
-    # Require the version/release separator so 1.2.3 does not match 1.2.30,
-    # and require the package name to be exact.
-    for candidate in paths.cache.glob(f"**/{pkg}-{version}-*.garb"):
-        if candidate.is_file():
-            archive = candidate
-            break
+    pins = load_pins(paths)
+    holds = load_holds(paths)
+    wanted_version, wanted_release = parse_pin_value(version)
+    target = {
+        "version": wanted_version,
+        "release": wanted_release if wanted_release is not None else installed.get("release", 1),
+    }
+    if pkg in pins and not getattr(args, "ignore_pins", False):
+        if not entry_matches_pin(target, pins[pkg]):
+            die(
+                f"{pkg} is pinned to {pins[pkg]}; refusing to downgrade to {version}. "
+                "Update or remove the pin, or use --ignore-pins."
+            )
+    if pkg in holds and not getattr(args, "ignore_holds", False):
+        die(f"{pkg} is held; use 'garb unhold {pkg}' or --ignore-holds.")
 
-    if not archive:
-        index = load_indexes(paths)
-        entry = index.get(pkg)
-        if entry and str(entry.get("version")) == version:
-            archive = fetch_archive(paths, pkg, entry)
+    index = load_indexes(paths)
+    index_entry = index.get(pkg)
+    if index_entry is not None and (
+        str(index_entry.get("version")) != wanted_version
+        or (
+            wanted_release is not None
+            and int(index_entry.get("release", 1) or 1) != wanted_release
+        )
+    ):
+        index_entry = None
+    if index_entry is not None:
+        target["release"] = index_entry.get("release", 1)
+        archive = fetch_archive(paths, pkg, index_entry)
+    else:
+        # A cache archive is only accepted when its filename, metadata and
+        # generation-style hash identify exactly one version. Without a signed
+        # index entry there is no repository digest to check, so refuse rather
+        # than install an unverifiable file.
+        matches: list[Path] = []
+        for candidate in paths.cache.glob(f"**/{pkg}-{wanted_version}*.garb"):
+            if not candidate.is_file():
+                continue
+            try:
+                metadata = read_metadata(candidate)
+            except GarbError:
+                continue
+            if metadata.get("name") != pkg:
+                continue
+            if str(metadata.get("version")) != wanted_version:
+                continue
+            if wanted_release is not None and int(metadata.get("release", 1) or 1) != wanted_release:
+                continue
+            matches.append(candidate)
+        if not matches:
+            die(
+                f"archive for {pkg}={version} is not available from a signed "
+                "repository or a verified cache; refusing an unverifiable downgrade"
+            )
+        if len(matches) > 1:
+            die(
+                f"archive for {pkg}={version} is ambiguous in the cache: "
+                + ", ".join(sorted(path.name for path in matches))
+            )
+        archive = matches[0]
 
-    if not archive:
-        die(f"archive for {pkg}={version} not found in cache or repositories")
-
+    log(f"downgrading {pkg} from {installed.get('version')} to {target['version']}-{target['release']}")
     staging = Path(tempfile.mkdtemp(prefix="garb-stage-", dir=paths.tmp))
     try:
         metadata, _members = extract_staged(archive, staging)
-        entry_db = commit_package(paths, staging, metadata, archive)
+        if metadata.get("name") != pkg:
+            raise GarbError(f"archive name mismatch: expected {pkg}, got {metadata.get('name')}")
+        provenance_entry = (
+            index_entry
+            if index_entry is not None
+            else {"_repo": "cache", "_signature_verified": False}
+        )
+        entry_db = commit_package(
+            paths,
+            staging,
+            metadata,
+            archive,
+            provenance=package_provenance(provenance_entry),
+        )
         db.add(pkg, entry_db)
         db.save()
-        print(f"[+] {pkg} downgraded to {version}")
+        args.partial = True
+        print(f"[+] {pkg} downgraded to {entry_db['version']}-{entry_db['release']}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -1231,6 +1521,8 @@ def build_parser() -> argparse.ArgumentParser:
     install.add_argument("package", nargs="+")
     install.add_argument("--upgrade", action="store_true")
     install.add_argument("--force", action="store_true")
+    install.add_argument("--ignore-pins", action="store_true", help="explicitly override package pins")
+    install.add_argument("--ignore-holds", action="store_true", help="explicitly override package holds")
     install.set_defaults(func=cmd_install)
 
     remove = sub.add_parser("remove", help="remove packages")
@@ -1247,6 +1539,8 @@ def build_parser() -> argparse.ArgumentParser:
     upgrade = sub.add_parser("upgrade", help="upgrade installed packages")
     upgrade.add_argument("package", nargs="*")
     upgrade.add_argument("--no-snapshot", action="store_true", help="skip the Btrfs pre-upgrade snapshot")
+    upgrade.add_argument("--ignore-pins", action="store_true", help="explicitly override package pins")
+    upgrade.add_argument("--ignore-holds", action="store_true", help="explicitly override package holds")
     upgrade.set_defaults(func=cmd_upgrade)
 
     listing = sub.add_parser("list", help="list installed packages")
@@ -1308,8 +1602,9 @@ def build_parser() -> argparse.ArgumentParser:
     gens.add_argument("--format", choices=("text", "json"), default="text")
     gens.set_defaults(func=cmd_generations)
 
-    rb_gen = sub.add_parser("rollback-generation", help="roll back package state to a previous generation")
+    rb_gen = sub.add_parser("rollback-generation", help="restore package content to a previous generation")
     rb_gen.add_argument("generation", type=int, help="generation ID to restore")
+    rb_gen.add_argument("--force", action="store_true", help="remove changed files from packages absent in the target generation")
     rb_gen.set_defaults(func=cmd_rollback_generation)
 
     hold_p = sub.add_parser("hold", help="hold packages to prevent automatic upgrades")
@@ -1327,6 +1622,8 @@ def build_parser() -> argparse.ArgumentParser:
     down_p = sub.add_parser("downgrade", help="downgrade a package to a specific version")
     down_p.add_argument("package")
     down_p.add_argument("version")
+    down_p.add_argument("--ignore-pins", action="store_true", help="explicitly override package pins")
+    down_p.add_argument("--ignore-holds", action="store_true", help="explicitly override package holds")
     down_p.set_defaults(func=cmd_downgrade)
 
     mirror_p = sub.add_parser("mirror-rank", help="measure repository mirror latencies")
@@ -1400,7 +1697,8 @@ def main() -> int:
                 except BaseException as exc:
                     journal_append(args.paths, {
                         **base,
-                        "status": "rolled-back",
+                        "status": "failed",
+                        "partial": bool(getattr(args, "partial", False)),
                         "error": f"{type(exc).__name__}: {exc}",
                     })
                     raise

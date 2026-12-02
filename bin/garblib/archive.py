@@ -268,7 +268,13 @@ def file_conflicts(db: Database, name: str, files: list[dict]) -> dict[str, str]
     return conflicts
 
 
-def commit_package(paths: Paths, staging: Path, metadata: dict, archive: Path) -> dict:
+def commit_package(
+    paths: Paths,
+    staging: Path,
+    metadata: dict,
+    archive: Path,
+    provenance: dict | None = None,
+) -> dict:
     files = verify_staged(staging, metadata)
     ensure_free_space(paths.root, staging, files)
     paths.tmp.mkdir(parents=True, exist_ok=True)
@@ -322,6 +328,16 @@ def commit_package(paths: Paths, staging: Path, metadata: dict, archive: Path) -
         if not backup_kept:
             shutil.rmtree(backup, ignore_errors=True)
 
+    if provenance is None:
+        provenance = {
+            "repository": metadata.get("_repo", "local"),
+            "signature_verified": bool(metadata.get("_signature_verified", False)),
+        }
+    provenance = dict(provenance)
+    provenance.setdefault("repository", "unknown")
+    provenance["signature_verified"] = bool(provenance.get("signature_verified", False))
+    provenance["verified_at"] = int(time.time())
+
     return {
         "name": metadata["name"],
         "version": metadata.get("version", "0"),
@@ -331,6 +347,7 @@ def commit_package(paths: Paths, staging: Path, metadata: dict, archive: Path) -
         "dependencies": metadata.get("dependencies", []),
         "files": files,
         "archive_sha256": sha256_file(archive),
+        "provenance": provenance,
         "installed_at": int(time.time()),
     }
 

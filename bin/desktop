@@ -44,10 +44,66 @@ load_profile() {
     file="$dir/$name.conf"
     [ -f "$file" ] || die "Unknown desktop environment: '$1'. Run 'grintion-desktop list' for options."
     unset NAME DESCRIPTION PACKAGES DM DM_BIN XINITRC DISPLAY_SERVER REQUIRES_SYSTEMD
-    # shellcheck disable=SC1090
-    . "$file"
+    # Parse the profile as data. Sourcing a file from --root executed arbitrary
+    # shell code as the host root when an administrator inspected a mounted
+    # target. Only the documented keys are accepted; unknown lines are an
+    # error instead of an accidental command.
+    local line key value
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        line=${line#"${line%%[![:space:]]*}"}
+        case "$line" in ''|'#'*) continue ;; esac
+        case "$line" in *=*) ;; *) die "invalid profile line in $file: $line" ;; esac
+        key=${line%%=*}
+        value=${line#*=}
+        key=$(printf '%s' "$key" | tr -d '[:space:]')
+        value=${value#"${value%%[![:space:]]*}"}
+        value=${value%"${value##*[![:space:]]}"}
+        case "$value" in
+            \"*\") value=${value#\"}; value=${value%\"} ;;
+            \'*\') value=${value#\'}; value=${value%\'} ;;
+        esac
+        case "$key" in
+            NAME|DESCRIPTION|PACKAGES|DM|DM_BIN|XINITRC|DISPLAY_SERVER|REQUIRES_SYSTEMD)
+                printf -v "$key" '%s' "$value"
+                ;;
+            *) die "unknown key '$key' in profile $file" ;;
+        esac
+    done < "$file"
     [ -n "${NAME:-}" ] || die "profile has no NAME: $file"
     [ -n "${PACKAGES:-}" ] || die "profile has no PACKAGES: $file"
+    case "${DM_BIN:-}" in
+        ''|/usr/bin/*) ;;
+        *) die "profile $file has an unsafe DM_BIN: ${DM_BIN}" ;;
+    esac
+}
+
+# Return ``uid:gid`` from the target account database. Host NSS is the wrong
+# database for a --root install, especially when the service account exists
+# only in the mounted target.
+target_owner() {
+    local user="$1" passwd="$TARGET_ROOT/etc/passwd" group="$TARGET_ROOT/etc/group"
+    local uid="" gid=""
+    [ -r "$passwd" ] || return 1
+    uid=$(awk -F: -v u="$user" '$1 == u { print $3; exit }' "$passwd")
+    [ -n "$uid" ] || return 1
+    gid=$(awk -F: -v u="$user" '$1 == u { print $4; exit }' "$passwd")
+    if [ -z "$gid" ] && [ -r "$group" ]; then
+        gid=$(awk -F: -v n="$user" '$1 == n { print $3; exit }' "$group")
+    fi
+    [ -n "$gid" ] || return 1
+    printf '%s:%s\n' "$uid" "$gid"
+}
+
+chown_target() {
+    local user="$1" owner
+    shift
+    owner=$(target_owner "$user" 2>/dev/null || true)
+    if [ -z "$owner" ]; then
+        warn "cannot resolve target account $user for ownership repair"
+        return 0
+    fi
+    chown -R "$owner" "$@" 2>/dev/null || true
 }
 
 usage() {
@@ -512,20 +568,118 @@ verify_binaries() {
 # came up (ProblemsWhenInstalling.txt #10).
 ensure_service_account() {
     local user="$1" home="$2" shell=/usr/bin/nologin
-    [ "$TARGET_ROOT" = "/" ] || return 0
-    if id -u "$user" >/dev/null 2>&1; then
-        # The base image declares some service accounts in /etc/passwd without
-        # a /etc/shadow entry. useradd then refuses with "user already exists"
-        # and PAM has no credentials to establish for the account.
-        if ! getent shadow "$user" >/dev/null 2>&1; then
-            printf '%s:!:19000:0:99999:7:::\n' "$user" >> "$TARGET_ROOT/etc/shadow"
-            chmod 0600 "$TARGET_ROOT/etc/shadow"
-        fi
-        return 0
-    fi
-    [ -x "$shell" ] || shell=/bin/false
-    groupadd -r "$user" 2>/dev/null || true
-    useradd -r -g "$user" -d "$home" -s "$shell" "$user" 2>/dev/null || true
+    python3 - "$TARGET_ROOT" "$user" "$home" "$shell" <<'PY'
+import os
+import sys
+import time
+from pathlib import Path
+
+root = Path(sys.argv[1])
+user, home, shell = sys.argv[2], sys.argv[3], sys.argv[4]
+if not shell.startswith("/"):
+    shell = "/bin/false"
+etc = root / "etc"
+etc.mkdir(parents=True, exist_ok=True)
+
+def read_lines(name):
+    try:
+        return (etc / name).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+def write_lines(name, lines, mode):
+    target = etc / name
+    temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+    temporary.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    os.chmod(temporary, mode)
+    temporary.replace(target)
+
+passwd = read_lines("passwd")
+group = read_lines("group")
+shadow = read_lines("shadow")
+gshadow = read_lines("gshadow")
+user_line = next((line for line in passwd if line.split(":", 1)[0] == user), None)
+if user_line:
+    fields = user_line.split(":")
+    uid = int(fields[2])
+    gid = int(fields[3])
+else:
+    used_uids = {int(line.split(":")[2]) for line in passwd if len(line.split(":")) > 3 and line.split(":")[2].isdigit()}
+    used_gids = {int(line.split(":")[2]) for line in group if len(line.split(":")) > 2 and line.split(":")[2].isdigit()}
+    uid = next((value for value in range(100, 1000) if value not in used_uids), None)
+    if uid is None:
+        raise SystemExit(f"no free system UID for {user}")
+    gid = uid if uid not in used_gids else next(
+        (value for value in range(100, 1000) if value not in used_gids), None
+    )
+    if gid is None:
+        raise SystemExit(f"no free system GID for {user}")
+    passwd.append(f"{user}:x:{uid}:{gid}:Service account:{home}:{shell}")
+    if not any(line.split(":", 1)[0] == user for line in group):
+        group.append(f"{user}:x:{gid}:")
+    if not any(line.split(":", 1)[0] == user for line in gshadow):
+        gshadow.append(f"{user}:!::")
+
+# A passwd entry without a shadow entry makes PAM fail to establish
+# credentials and makes useradd refuse an account it thinks already exists.
+if not any(line.split(":", 1)[0] == user for line in shadow):
+    shadow.append(f"{user}:!:{int(time.time() // 86400)}:0:99999:7:::")
+
+home_path = root / home.lstrip("/")
+home_path.mkdir(parents=True, exist_ok=True)
+os.chown(home_path, uid, gid)
+try:
+    os.chmod(home_path, 0o755)
+except OSError:
+    pass
+
+write_lines("passwd", passwd, 0o644)
+write_lines("group", group, 0o644)
+write_lines("shadow", shadow, 0o600)
+write_lines("gshadow", gshadow, 0o600)
+PY
+}
+
+ensure_service_group() {
+    local group_name="$1"
+    python3 - "$TARGET_ROOT" "$group_name" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+name = sys.argv[2]
+etc = root / "etc"
+etc.mkdir(parents=True, exist_ok=True)
+
+def read_lines(filename):
+    try:
+        return (etc / filename).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+
+def write_lines(filename, lines, mode):
+    target = etc / filename
+    temporary = target.with_name(f"{target.name}.tmp.{os.getpid()}")
+    temporary.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    os.chmod(temporary, mode)
+    temporary.replace(target)
+
+groups = read_lines("group")
+if not any(line.split(":", 1)[0] == name for line in groups):
+    used = {int(line.split(":")[2]) for line in groups if len(line.split(":")) > 2 and line.split(":")[2].isdigit()}
+    gid = next((value for value in range(100, 1000) if value not in used), None)
+    if gid is None:
+        raise SystemExit(f"no free system GID for group {name}")
+    groups.append(f"{name}:x:{gid}:")
+# A group can exist while gshadow is missing; that makes newgrp/gpasswd
+# inconsistent, so repair the shadow entry even when group already exists.
+gshadow = read_lines("gshadow")
+if not any(line.split(":", 1)[0] == name for line in gshadow):
+    gshadow.append(f"{name}:!::")
+write_lines("group", groups, 0o644)
+write_lines("gshadow", gshadow, 0o600)
+PY
 }
 
 # LightDM's packaged greeter PAM stack uses pam_unix for session credentials.
@@ -585,8 +739,7 @@ dbus_service_user() {
 # services could not drop privileges (ProblemsWhenInstalling.txt #7).
 provision_dbus_accounts() {
     local conf user group
-    [ "$TARGET_ROOT" = "/" ] || return 0
-    for conf in /usr/share/dbus-1/system.d/*.conf /etc/dbus-1/system.d/*.conf; do
+    for conf in "$TARGET_ROOT"/usr/share/dbus-1/system.d/*.conf "$TARGET_ROOT"/etc/dbus-1/system.d/*.conf; do
         [ -r "$conf" ] || continue
         # Plain pipelines, not <(...): the installed image has no /dev/fd, so
         # process substitution fails with "No such file or directory".
@@ -598,8 +751,7 @@ provision_dbus_accounts() {
         sed -n 's/.*<policy[^>]* group="\([^"]*\)".*/\1/p' "$conf" |
         while IFS= read -r group; do
             case "$group" in ""|root) continue ;; esac
-            getent group "$group" >/dev/null 2>&1 && continue
-            groupadd -r "$group" 2>/dev/null || warn "could not create group: $group"
+            ensure_service_group "$group"
         done
     done
 }
@@ -612,7 +764,7 @@ enable_dbus_service() {
     dbus_user="$(dbus_service_user)"
     ensure_service_account "$dbus_user" /run/dbus
     mkdir -p "$TARGET_ROOT/run/dbus"
-    chown "$dbus_user:$dbus_user" "$TARGET_ROOT/run/dbus" 2>/dev/null || true
+    chown_target "$dbus_user" "$TARGET_ROOT/run/dbus"
 
     local dbus_dir="$TARGET_ROOT/etc/sv/dbus"
     if [ -f "$dbus_dir/run" ]; then
@@ -693,33 +845,31 @@ enable_dm_service() {
     local sv_dir="$TARGET_ROOT/etc/sv/display-manager"
     local var_sv="$TARGET_ROOT/var/service/display-manager"
 
-    # Only provision the account on the running system. With --root the lightdm
-    # package's own scriptlets own target-side account creation; creating the
-    # user on the host would be wrong (F4 review note).
-    if [ "$TARGET_ROOT" = "/" ]; then
-        if [ "$dm" = "/usr/bin/lightdm" ]; then
-            ensure_service_account lightdm /var/lib/lightdm
-            fix_lightdm_greeter_pam
-            mkdir -p "$TARGET_ROOT/var/lib/lightdm" "$TARGET_ROOT/var/log/lightdm"
-            chown -R lightdm:lightdm "$TARGET_ROOT/var/lib/lightdm" "$TARGET_ROOT/var/log/lightdm" 2>/dev/null || true
-            if [ -f "$TARGET_ROOT/etc/lightdm/lightdm.conf" ]; then
-                sed -i 's/^#\?greeter-session=.*/greeter-session=lightdm-gtk-greeter/' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
-                sed -i 's|^#\?session-wrapper=.*|session-wrapper=/etc/lightdm/Xsession-grintion|' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
-                sed -i 's|^#\?xserver-command=.*|xserver-command=X -nolisten tcp -nolisten local|' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
-            fi
-        elif [ "$dm" = "/usr/bin/sddm" ]; then
-            ensure_service_account sddm /var/lib/sddm
-            mkdir -p "$TARGET_ROOT/var/lib/sddm" "$TARGET_ROOT/var/log/sddm"
-            chown -R sddm:sddm "$TARGET_ROOT/var/lib/sddm" "$TARGET_ROOT/var/log/sddm" 2>/dev/null || true
-        elif [ "$dm" = "/usr/bin/gdm" ]; then
-            ensure_service_account gdm /var/lib/gdm
-            mkdir -p "$TARGET_ROOT/var/lib/gdm" "$TARGET_ROOT/var/log/gdm"
-            chown -R gdm:gdm "$TARGET_ROOT/var/lib/gdm" "$TARGET_ROOT/var/log/gdm" 2>/dev/null || true
-        elif [ "$dm" = "/usr/bin/greetd" ]; then
-            ensure_service_account greeter /var/lib/greeter
-            mkdir -p "$TARGET_ROOT/var/lib/greeter" "$TARGET_ROOT/var/log/greetd" "$TARGET_ROOT/etc/greetd"
-            chown -R greeter:greeter "$TARGET_ROOT/var/lib/greeter" "$TARGET_ROOT/var/log/greetd" 2>/dev/null || true
+    # Package scriptlets on a systemd-less target cannot be assumed to create
+    # greeter/PAM accounts. Provision the mounted target's databases directly;
+    # the helper uses target-relative paths and never consults host NSS.
+    if [ "$dm" = "/usr/bin/lightdm" ]; then
+        ensure_service_account lightdm /var/lib/lightdm
+        fix_lightdm_greeter_pam
+        mkdir -p "$TARGET_ROOT/var/lib/lightdm" "$TARGET_ROOT/var/log/lightdm"
+        chown_target lightdm "$TARGET_ROOT/var/lib/lightdm" "$TARGET_ROOT/var/log/lightdm"
+        if [ -f "$TARGET_ROOT/etc/lightdm/lightdm.conf" ]; then
+            sed -i 's/^#\?greeter-session=.*/greeter-session=lightdm-gtk-greeter/' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
+            sed -i 's|^#\?session-wrapper=.*|session-wrapper=/etc/lightdm/Xsession-grintion|' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
+            sed -i 's|^#\?xserver-command=.*|xserver-command=X -nolisten tcp -nolisten local|' "$TARGET_ROOT/etc/lightdm/lightdm.conf"
         fi
+    elif [ "$dm" = "/usr/bin/sddm" ]; then
+        ensure_service_account sddm /var/lib/sddm
+        mkdir -p "$TARGET_ROOT/var/lib/sddm" "$TARGET_ROOT/var/log/sddm"
+        chown_target sddm "$TARGET_ROOT/var/lib/sddm" "$TARGET_ROOT/var/log/sddm"
+    elif [ "$dm" = "/usr/bin/gdm" ]; then
+        ensure_service_account gdm /var/lib/gdm
+        mkdir -p "$TARGET_ROOT/var/lib/gdm" "$TARGET_ROOT/var/log/gdm"
+        chown_target gdm "$TARGET_ROOT/var/lib/gdm" "$TARGET_ROOT/var/log/gdm"
+    elif [ "$dm" = "/usr/bin/greetd" ]; then
+        ensure_service_account greeter /var/lib/greeter
+        mkdir -p "$TARGET_ROOT/var/lib/greeter" "$TARGET_ROOT/var/log/greetd" "$TARGET_ROOT/etc/greetd"
+        chown_target greeter "$TARGET_ROOT/var/lib/greeter" "$TARGET_ROOT/var/log/greetd"
     fi
 
     mkdir -p "$TARGET_ROOT/etc/grintion"
@@ -930,7 +1080,24 @@ install_session_desktop() {
 # 'sway' starts a usable session instead of the first-run wizard.
 configure_sway_config() {
     local src="$TARGET_ROOT/etc/sway/config" home owner created=0
-    [ -f "$src" ] || return 0
+    if [ ! -f "$src" ]; then
+        warn "the sway package did not provide /etc/sway/config; installing the Grintion template"
+        mkdir -p "$(dirname "$src")"
+        cat > "$src" <<'SWAY'
+# Minimal Grintion-OS Sway configuration. Session defaults live in
+# /etc/sway/config.d/50-grintion-session.conf.
+set $mod Mod4
+set $term foot
+bindsym $mod+Return exec $term
+bindsym $mod+d exec wofi --show drun
+bindsym $mod+Shift+q kill
+bindsym $mod+Shift+e exec swaynag -t warning -m 'Exit sway?' -B 'Yes' 'swaymsg exit'
+bar {
+    status_command while date +'%Y-%m-%d %H:%M'; do sleep 1; done
+}
+include /etc/sway/config.d/*
+SWAY
+    fi
     for home in "$TARGET_ROOT"/home/*; do
         [ -d "$home" ] || continue
         owner=$(stat -c '%u:%g' "$home" 2>/dev/null || echo 0:0)
@@ -1023,9 +1190,7 @@ cmd_list() {
         printf '[\n'
         for profile in "$dir"/*.conf; do
             [ -f "$profile" ] || continue
-            unset NAME DESCRIPTION PACKAGES DM DM_BIN XINITRC DISPLAY_SERVER
-            # shellcheck disable=SC1090
-            . "$profile"
+            load_profile "$(basename "$profile" .conf)" "$dir"
             [ -n "${NAME:-}" ] || continue
             [ "$first" -eq 1 ] || printf ',\n'
             first=0
@@ -1103,7 +1268,7 @@ cmd_status() {
     echo -n "Installed Desktops: "
     local desktops=()
     if [ -f "$TARGET_ROOT/usr/bin/startxfce4" ]; then desktops+=("XFCE"); fi
-    if [ -f "$TARGET_ROOT/usr/bin/gnome-shell" ]; then desktops+=("GNOME"); fi
+    if [ -f "$TARGET_ROOT/usr/bin/gnome-shell" ]; then desktops+=("GNOME (unsupported: requires systemd)"); fi
     if [ -f "$TARGET_ROOT/usr/bin/startplasma-x11" ] || [ -f "$TARGET_ROOT/usr/bin/startplasma-wayland" ]; then
         desktops+=("KDE Plasma")
     fi
@@ -1133,6 +1298,57 @@ cmd_status() {
     else
         echo "Inactive"
     fi
+
+    # A package binary alone does not prove the session is usable. Report the
+    # session file and display-manager state so a partial install is visible.
+    echo "Session completeness:"
+    local reported=0
+    if [ -f "$TARGET_ROOT/usr/bin/gnome-shell" ]; then
+        echo "  GNOME: unsupported (needs the systemd user session manager)"
+        reported=1
+    fi
+    if [ -f "$TARGET_ROOT/usr/bin/startxfce4" ]; then
+        if [ -f "$TARGET_ROOT/usr/share/xsessions/xfce.desktop" ]; then
+            echo "  XFCE: installed (session file present)"
+        else
+            echo "  XFCE: partial (session file missing)"
+        fi
+        reported=1
+    fi
+    if [ -f "$TARGET_ROOT/usr/bin/startplasma-x11" ] || [ -f "$TARGET_ROOT/usr/bin/startplasma-wayland" ]; then
+        if [ -f "$TARGET_ROOT/usr/share/xsessions/plasma.desktop" ] \
+            || [ -f "$TARGET_ROOT/usr/share/wayland-sessions/plasma.desktop" ]; then
+            echo "  KDE Plasma: installed (session file present)"
+        else
+            echo "  KDE Plasma: partial (session file missing)"
+        fi
+        reported=1
+    fi
+    if [ -f "$TARGET_ROOT/usr/bin/startlxqt" ]; then
+        if [ -f "$TARGET_ROOT/usr/share/xsessions/lxqt.desktop" ]; then
+            echo "  LXQt: installed (session file present)"
+        else
+            echo "  LXQt: partial (session file missing)"
+        fi
+        reported=1
+    fi
+    if [ -f "$TARGET_ROOT/usr/bin/sway" ]; then
+        if [ -f "$TARGET_ROOT/usr/share/wayland-sessions/sway.desktop" ]; then
+            echo "  Sway: installed (session file present)"
+        else
+            echo "  Sway: partial (session file missing)"
+        fi
+        reported=1
+    fi
+    if [ -f "$TARGET_ROOT/usr/bin/i3" ]; then
+        if [ -f "$TARGET_ROOT/usr/share/xsessions/i3.desktop" ]; then
+            echo "  i3: installed (session file present)"
+        else
+            echo "  i3: partial (session file missing)"
+        fi
+        reported=1
+    fi
+    [ "$reported" -eq 0 ] && echo "  (no desktop session detected)"
 
     echo -n "Seat service: "
     if [ -L "$TARGET_ROOT/var/service/seatd" ]; then
@@ -1518,6 +1734,12 @@ cmd_uninstall() {
     fi
     log "Removed $NAME"
 }
+
+# Source-only mode lets the regression tests exercise the account and profile
+# helpers without invoking the installer's option parser.
+if [ "${GRINTION_DESKTOP_LIB_ONLY:-0}" = "1" ]; then
+    return 0 2>/dev/null || exit 0
+fi
 
 # Parse options
 COMMAND=""

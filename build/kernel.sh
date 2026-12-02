@@ -25,6 +25,10 @@ TARBALL="$CACHE/linux-${KERNEL_VERSION}.tar.xz"
 CHECKSUM="$REPO_ROOT/config/linux-${KERNEL_VERSION}.tar.xz.sha256"
 FRAGMENT="$REPO_ROOT/config/kernel-hardened.config"
 SOURCE_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VERSION}.tar.xz"
+SUMS_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
+SUMS="$CACHE/sha256sums.asc"
+AUTOSIGNER_KEY="$REPO_ROOT/config/kernel-autosigner.asc"
+AUTOSIGNER_FINGERPRINT_FILE="$REPO_ROOT/config/kernel-autosigner.fingerprint"
 
 # Fixed timestamp for reproducible kernel metadata. Override only for a
 # deliberate rebuild of a released artifact.
@@ -54,6 +58,34 @@ if [ ! -f "$TARBALL" ]; then
     curl -fL --retry 5 --retry-delay 2 -o "$TARBALL.part" "$SOURCE_URL"
     mv "$TARBALL.part" "$TARBALL"
 fi
+
+if [ ! -f "$SUMS" ]; then
+    log "Downloading kernel.org signed checksum list..."
+    curl -fL --retry 5 --retry-delay 2 -o "$SUMS.part" "$SUMS_URL"
+    mv "$SUMS.part" "$SUMS"
+fi
+
+log "Verifying the kernel.org checksum signature with the pinned autosigner key..."
+command -v gpg >/dev/null || die "gpg is required to verify the kernel checksum signature"
+[ -f "$AUTOSIGNER_KEY" ] || die "pinned kernel autosigner key is missing: $AUTOSIGNER_KEY"
+[ -f "$AUTOSIGNER_FINGERPRINT_FILE" ] \
+    || die "pinned kernel autosigner fingerprint is missing: $AUTOSIGNER_FINGERPRINT_FILE"
+fingerprint="$(tr -d '[:space:]' < "$AUTOSIGNER_FINGERPRINT_FILE")"
+export GNUPGHOME="$CACHE/gnupg"
+mkdir -p "$GNUPGHOME"
+chmod 700 "$GNUPGHOME"
+gpg --batch --quiet --homedir "$GNUPGHOME" --import "$AUTOSIGNER_KEY"
+if ! status="$(gpg --batch --homedir "$GNUPGHOME" --status-fd 1 --verify "$SUMS" 2>/dev/null)"; then
+    die "kernel.org checksum signature verification failed"
+fi
+printf '%s\n' "$status" | grep -q "^\\[GNUPG:\\] VALIDSIG $fingerprint " \
+    || die "kernel.org checksum list was not signed by the pinned autosigner key $fingerprint"
+signed_checksum="$(awk -v name="linux-${KERNEL_VERSION}.tar.xz" '$2 == name { print $1 }' "$SUMS")"
+[ -n "$signed_checksum" ] \
+    || die "signed checksum list does not contain linux-${KERNEL_VERSION}.tar.xz"
+pinned_checksum="$(cut -d' ' -f1 "$CHECKSUM")"
+[ "$signed_checksum" = "$pinned_checksum" ] \
+    || die "pinned checksum disagrees with the signed kernel.org checksum list"
 
 log "Verifying the pinned kernel tarball checksum..."
 (cd "$CACHE" && sha256sum -c "$CHECKSUM") || die "kernel tarball checksum mismatch"
@@ -99,7 +131,8 @@ KERNEL_SHA=$(sha256sum "$OUTPUT/vmlinuz-grintion" | cut -d' ' -f1)
     printf 'version=%s\n' "$KERNEL_VERSION"
     printf 'release=%s\n' "$KERNEL_RELEASE"
     printf 'source=%s\n' "$SOURCE_URL"
-    printf 'source_sha256=%s\n' "$(cut -d' ' -f1 "$CHECKSUM")"
+    printf 'source_sha256=%s\n' "$pinned_checksum"
+    printf 'source_sums_signer=%s\n' "$fingerprint"
     printf 'config_sha256=%s\n' "$CONFIG_HASH"
     printf 'bzimage_sha256=%s\n' "$KERNEL_SHA"
     printf 'compiler=%s\n' "$(gcc --version | head -n 1)"

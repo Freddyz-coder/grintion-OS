@@ -15,6 +15,7 @@ from .common import (
     GarbError,
     MAX_INDEX_LIFETIME,
     MAX_REPO_INDEX_BYTES,
+    MAX_REPO_SIGNATURE_BYTES,
     SCHEMA,
     warn,
 )
@@ -234,6 +235,13 @@ def load_repo_priorities(paths: Paths) -> dict[str, int]:
 
 
 def load_indexes(paths: Paths) -> dict:
+    """Load cached indexes, failing closed if any cached copy is unusable.
+
+    ``cmd_update`` validates an index before writing it, but every later
+    install, upgrade and list command reads the cache. Expiry, schema, replay
+    and signature checks therefore belong on this path too; silently skipping
+    a bad index would hide the package that contains a security update.
+    """
     packages: dict = {}
     if not paths.cache.is_dir():
         return packages
@@ -244,19 +252,67 @@ def load_indexes(paths: Paths) -> dict:
         reverse=True,
     )
     for index_path in index_files:
+        repo_name = index_path.parent.name
         try:
-            data = json.loads(index_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            warn(f"ignoring unreadable index: {index_path}")
-            continue
+            raw = index_path.read_bytes()
+        except OSError as exc:
+            raise GarbError(
+                f"{repo_name}: cannot read cached index {index_path}: {exc}; "
+                "run 'garb update' after checking the repository"
+            ) from exc
+        if len(raw) > MAX_REPO_INDEX_BYTES:
+            raise GarbError(
+                f"{repo_name}: cached index exceeds {MAX_REPO_INDEX_BYTES} bytes; "
+                "run 'garb update' after checking the repository"
+            )
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise GarbError(
+                f"{repo_name}: cached index is unreadable ({exc}); "
+                "run 'garb update' after checking the repository"
+            ) from exc
         if not isinstance(data, dict):
-            warn(f"ignoring index that is not a JSON object: {index_path}")
-            continue
+            raise GarbError(f"{repo_name}: cached index is not a JSON object")
         if data.get("schema") != SCHEMA:
-            warn(f"ignoring index with unsupported schema {data.get('schema')!r}: {index_path}")
-            continue
+            raise GarbError(
+                f"{repo_name}: cached index has unsupported schema "
+                f"{data.get('schema')!r}; run 'garb update'"
+            )
+        # validate_index also checks expiry, index_version and the replayed
+        # version. Against the cache it compares the file with itself, so the
+        # meaningful checks here are expiry and a sane index_version.
+        validate_index(data, repo_name, index_path.parent)
+        key = paths.keys / f"{repo_name}.pub"
+        signature_path = index_path.parent / "index.json.sig"
+        signature_verified = False
+        if key.is_file():
+            if not signature_path.is_file():
+                raise GarbError(
+                    f"{repo_name}: cached index has no signature but "
+                    f"{key} is trusted; run 'garb update'"
+                )
+            try:
+                signature = signature_path.read_bytes()
+            except OSError as exc:
+                raise GarbError(
+                    f"{repo_name}: cannot read cached signature: {exc}"
+                ) from exc
+            if len(signature) > MAX_REPO_SIGNATURE_BYTES:
+                raise GarbError(
+                    f"{repo_name}: cached signature exceeds the "
+                    f"{MAX_REPO_SIGNATURE_BYTES}-byte limit"
+                )
+            verify_signature(raw, signature, key)
+            signature_verified = True
+        else:
+            warn(
+                f"{repo_name}: no trusted key at {key}; cached index is "
+                "accepted without signature verification"
+            )
         for name, entry in data.get("packages", {}).items():
             entry = dict(entry)
-            entry["_repo"] = index_path.parent.name
+            entry["_repo"] = repo_name
+            entry["_signature_verified"] = signature_verified
             packages.setdefault(name, entry)
     return packages
