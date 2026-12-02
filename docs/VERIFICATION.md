@@ -7,6 +7,59 @@ This document records what was actually executed for Grintion-OS 0.24.1,
 0.13.1, 0.13.0, 0.12.1, 0.12.0 and the earlier work. It does not claim
 coverage of hardware or configurations that were not tested.
 
+## 0.24.1 performance and package-download patch (2026-12-02)
+
+0.24.1 is a performance and network patch on the 0.24.0 tree. `grintion-shield`
+now resumes its auth-log scan from a saved inode and byte offset instead of
+rereading the whole log every 30 seconds; package downloads prefer IPv4 because
+the pinned Arch Linux Archive host stalled on IPv6 while IPv4 served the same
+packages; and the Wi-Fi service disables driver power saving, which throttled
+sustained transfers. The detailed changes are in [CHANGELOG.md](../CHANGELOG.md).
+
+The ISO was built from source commit `5253489` with the host-rootfs path and
+the staged Arch AppArmor parser (`GRINTION_APPARMOR_ROOT`). The pinned
+`make iso-pinned` path was not used for this release.
+
+### Release artifact
+
+| Artifact | Value |
+| --- | --- |
+| ISO | `output/grintion-os-x86_64.iso`, 152,938,496 bytes (146 MiB) |
+| SHA-256 | `b950155116d06733327343ba39a229340572ef05ff9dec16710f84f55aef855b` |
+| `BUILD-INFO` source commit | `5253489` |
+| Kernel | `6.12.114-grintion`, 13,530,112 bytes, SHA-256 `0928afb92a4712197f640a8650c54dd3fce80d77d935af48ef53e217a6c6d977` |
+| Live initramfs | 135,549,848 bytes, SHA-256 `8edee234f75e73ca38a45b5dec9ef877e204ea6531371987dc8a236cdf06bef4`; `/etc/grintion/version` = `0.24.1`; 9,562 entries |
+| Installed initramfs | 5,979,492 bytes, SHA-256 `c2c2cedc06a76f9f27c521179b3228bb3eb69de29791ea7f93d67c4a97b4820a` |
+| Limine entries | `Grintion-OS 0.24.1 (live, RAM)` and `Grintion-OS 0.24.1 (recovery shell)` |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `./build/check.sh` | **359 passed**, 0 failures; shell syntax, shellcheck, Python compilation, documentation links, executable bits, tracked-binary hashes, host inputs and staged-rootfs checks passed |
+| `python3 -m pytest tests/ -q` | **359 passed** (run through the gate) |
+| ISO checksum | `sha256sum -c grintion-os-x86_64.iso.sha256` passed from `output/` |
+| `bin/release-audit artifact` | **38 ok, 0 warn, 0 fail, 1 info**; checksum, `BUILD-INFO` commit `5253489`, kernel and initramfs hashes, 0.24.1 boot entries, 9,562 initramfs entries, 12 set-ID paths, no baked SSH host keys, 42 audit rules, 177 AppArmor files and the LUKS2 persistence path verified |
+| BIOS live boot | Passed on the final ISO: `6.12.114-grintion`, DHCP `10.0.2.15`, network service, `LIVE`, `FIREWALL_OK`, AppArmor profiles in enforce mode, `SUDO_OK`, `DOCTOR_RC=0`, `AUDIT_RC=0`, `FBCON_OK` and clean `poweroff` |
+| UEFI live boot | The same live-boot test passed with OVMF and `e1000` |
+| Shield incremental scan in the live guest | 100 MB auth log: **1.627 s** first scan and **0.113 s** second scan; saved `offset` = `104857600` |
+| Guest boot | 8.30 s `/proc/uptime` at the prompt; 37.90 s QEMU wall time, most of it SeaBIOS reading the 135 MB initramfs |
+| IPv4 preference | `/etc/gai.conf` active line `precedence ::ffff:0:0/96 100` present in the guest |
+| Wi-Fi power save | `power_save off` present in `/etc/sv/wpa_supplicant/run` (line 71); not exercised on real Wi-Fi hardware |
+| BIOS/UEFI installer / installed reboot | **Not rerun** for 0.24.1. `make test-install` and `make test-install-uefi` remain the gates; the 0.23.2 results are historical |
+| Desktop package transactions | **Not rerun** end-to-end against live Arch mirrors. The measured archive ceiling (about 3.6 MB/s on one IPv4 stream, about 5 MB/s across 10 parallel streams) is a server-side limit |
+| Wi-Fi throughput | **Not measured** on real hardware. QEMU has no wireless device; the power-save change is covered by the service test, not a throughput test |
+| Pinned rootfs (`make iso-pinned`) | Not used for this release; the host-rootfs path was used with the staged AppArmor parser |
+| Bare-metal installation / reboot | Not performed |
+| Independent third-party audit | Not performed; `grintion-release-audit` is an automated audit, not external review |
+
+The live image still ships no Wi-Fi firmware and no `regulatory.db`; cards that
+need firmware cannot associate until `grintion-driver-select` installs it,
+which needs network access. That limitation is unchanged from 0.24.0.
+
+No release signing key was available, so the release is unsigned; verify the
+SHA-256 before use.
+
 ## 0.23.2 audit remediation and release safety (2026-11-30)
 
 0.23.2 implements the Phase 0 safety fixes and localized correctness fixes
