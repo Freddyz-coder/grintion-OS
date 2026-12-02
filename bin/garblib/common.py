@@ -22,7 +22,7 @@ def _distro_version() -> str:
             continue
         if value:
             return value
-    return "0.24.0"
+    return "0.24.1"
 
 
 VERSION = _distro_version()

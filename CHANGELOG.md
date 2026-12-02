@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.24.1] - 2026-12-02
 
 ### Changed
 
@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still reaches the ban threshold. A log rotation or truncation resets the
   offset and counts. Measured on a 124.8 MB log: 2.58 s for the first scan and
   0.12 s for later scans (previously the full scan cost on every cycle).
+
+### Tests
+
+- Added regression coverage for incremental, split-line and unterminated-tail
+  shield scans, the Wi-Fi power-save setting and the IPv4 preference in
+  `/etc/gai.conf`.
+- `./build/check.sh`: **359 passed**, 0 failures (the 0.24.0 tree reported 354).
 
 ## [0.24.0] - 2026-12-01
 

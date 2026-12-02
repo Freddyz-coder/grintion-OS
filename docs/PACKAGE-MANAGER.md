@@ -8,7 +8,7 @@ overlay, an installed disk, or a staging directory:
 garb --root /mnt install demo-hello
 ```
 
-Version 0.24.0 provides signed repository indexes, per-file SHA-256 verification,
+Version 0.24.1 provides signed repository indexes, per-file SHA-256 verification,
 runtime dependency resolution, staged multi-package plans, a transaction lock, a
 durable journal, package generations, and content rollback from verified cached
 archives (`garb rollback-generation`). It also provides binary delta updates
