@@ -64,6 +64,17 @@ if [ -n "$wifi_mac" ]; then
 fi
 ip link set "$iface" up 2>/dev/null || true
 
+# Driver power saving parks the radio between beacons and, on many cards, cuts
+# sustained throughput to a fraction of the link rate with latency spikes. The
+# live image installs whole desktops over this link, so keep it in active mode.
+if command -v iw >/dev/null 2>&1; then
+    if iw dev "$iface" set power_save off 2>/dev/null; then
+        echo "wpa_supplicant: Wi-Fi power save disabled on $iface"
+    else
+        echo "wpa_supplicant: could not disable Wi-Fi power save on $iface"
+    fi
+fi
+
 mkdir -p /etc/wpa_supplicant /run/wpa_supplicant
 CONF=/etc/wpa_supplicant/wpa_supplicant.conf
 {

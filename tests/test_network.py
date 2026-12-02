@@ -143,6 +143,20 @@ def test_wired_interfaces_skips_pseudo_links(tmp_path: Path) -> None:
     assert sorted(result.stdout.split()) == ["dummy0", "eth0"]
 
 
+def test_wifi_service_disables_driver_power_save() -> None:
+    wpa_run = (REPO_ROOT / "etc/sv/wpa_supplicant/run").read_text()
+    assert 'iw dev "$iface" set power_save off' in wpa_run
+
+
+def test_live_image_prefers_ipv4_for_package_downloads() -> None:
+    gai = (REPO_ROOT / "etc" / "gai.conf").read_text()
+    active = [
+        line.strip() for line in gai.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert "precedence ::ffff:0:0/96  100" in active
+
+
 def test_network_service_uses_the_filtered_scan() -> None:
     script = (REPO_ROOT / "etc" / "sv" / "network" / "run").read_text()
     assert "network_wired_interfaces" in script

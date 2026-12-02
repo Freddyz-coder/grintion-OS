@@ -16,6 +16,11 @@ from pathlib import Path
 
 BAN_LIST_FILE = Path(os.environ.get("GRINTION_SHIELD_BANS", "/var/lib/grintion/shield-bans.json"))
 AUTH_LOG = Path(os.environ.get("GRINTION_AUTH_LOG", "/var/log/auth.log"))
+STATE_FILE = Path(os.environ.get("GRINTION_SHIELD_STATE", "/var/lib/grintion/shield-state.json"))
+# A record split across two scans is carried over, but a bounded amount: a log
+# whose last line never ends would otherwise turn the saved state into a copy
+# of the whole file and rescan it on every cycle.
+PARTIAL_LIMIT = 64 * 1024
 
 # Matches failed passwords or invalid users from sshd / pam
 FAIL_REGEX = re.compile(
@@ -108,6 +113,95 @@ def process_log_content(content: str, max_attempts: int = 5) -> dict[str, int]:
     return dict(failures)
 
 
+def load_scan_state() -> dict:
+    try:
+        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"logs": {}}
+    if not isinstance(state, dict) or not isinstance(state.get("logs"), dict):
+        return {"logs": {}}
+    return state
+
+
+def save_scan_state(state: dict) -> None:
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = STATE_FILE.with_name(f"{STATE_FILE.name}.tmp.{os.getpid()}")
+        temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        temp.replace(STATE_FILE)
+    except OSError:
+        # Without writable state a scan still runs, it just cannot resume.
+        pass
+
+
+def scan_log_file(
+    path: Path, max_attempts: int = 5, incremental: bool = True
+) -> tuple[dict[str, int], int]:
+    """Scan only the bytes appended since the last scan.
+
+    The shield service calls this every 30 seconds. Reading and matching the
+    whole file each time made the scan cost grow with the log, so a long
+    uptime turned into a steady stream of full-file reads. The state file
+    records the inode and byte offset per log, and an incomplete last line is
+    carried over so a record split across two scans is still matched once.
+
+    Failure counts are kept across scans (as the previous whole-file scan did
+    for the life of the log), so an attacker sending one attempt per cycle
+    still reaches the ban threshold. A rotation or truncation resets both the
+    offset and the counts, because the old evidence is gone.
+    """
+    state = load_scan_state()
+    logs = state["logs"]
+    key = str(path.resolve())
+    entry = logs.get(key) if isinstance(logs.get(key), dict) else {}
+    stat = path.stat()
+
+    offset = int(entry.get("offset", 0)) if incremental else 0
+    partial = entry.get("partial", "") if incremental else ""
+    if not incremental or entry.get("inode") != stat.st_ino or stat.st_size < offset:
+        offset, partial = 0, ""
+        counts: dict[str, int] = {}
+    else:
+        stored = entry.get("counts") if isinstance(entry.get("counts"), dict) else {}
+        counts = {
+            ip: count for ip, count in stored.items()
+            if isinstance(count, int) and count > 0
+        }
+
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        chunk = handle.read()
+        offset = handle.tell()
+
+    text = partial + chunk.decode("utf-8", errors="replace")
+    if text and not text.endswith("\n"):
+        cut = text.rfind("\n")
+        if cut >= 0:
+            complete, partial = text[: cut + 1], text[cut + 1:]
+        else:
+            complete, partial = "", text
+    else:
+        complete, partial = text, ""
+    if len(partial) > PARTIAL_LIMIT:
+        # An unterminated run this long is not a log record waiting for its
+        # tail; scan it now and stop carrying it.
+        complete += partial
+        partial = ""
+
+    for ip, count in process_log_content(complete, max_attempts).items():
+        counts[ip] = counts.get(ip, 0) + count
+
+    logs[key] = {
+        "inode": stat.st_ino,
+        "offset": offset,
+        "partial": partial,
+        "updated": int(time.time()),
+        "counts": counts,
+    }
+    save_scan_state(state)
+    return counts, len(chunk)
+
+
 def sweep_expired_bans() -> list[str]:
     bans = load_bans()
     now = time.time()
@@ -140,6 +234,11 @@ def main() -> int:
     p_scan = sub.add_parser("scan-log", parents=[common], help="Scan log file and trigger bans for repeat offenders")
     p_scan.add_argument("--log", help="Path to auth log file")
     p_scan.add_argument("--max-retry", type=int, default=5, help="Failures before ban")
+    p_scan.add_argument(
+        "--full",
+        action="store_true",
+        help="Ignore the saved offset and rescan the whole file",
+    )
 
     args = parser.parse_args()
 
@@ -170,15 +269,22 @@ def main() -> int:
         if not log_path.is_file():
             print(f"Log file not found: {log_path}", file=sys.stderr)
             return 1
-        content = log_path.read_text(encoding="utf-8", errors="replace")
-        failures = process_log_content(content, args.max_retry)
+        failures, scanned = scan_log_file(
+            log_path, args.max_retry, incremental=not args.full
+        )
+        now = time.time()
+        active = {ip for ip, expiry in load_bans().items() if expiry > now}
         banned_new = []
         for ip, count in failures.items():
-            if count >= args.max_retry:
+            if count >= args.max_retry and ip not in active:
                 ban_ip(ip)
                 banned_new.append(ip)
 
-        print(f"Scan complete: {len(failures)} IPs with failures, {len(banned_new)} newly banned (threshold {args.max_retry}).")
+        print(
+            f"Scan complete: {len(failures)} IPs with failures, "
+            f"{len(banned_new)} newly banned (threshold {args.max_retry}, "
+            f"{scanned} new bytes)."
+        )
         for b in banned_new:
             print(f"  [AUTO-BANNED] {b} ({failures[b]} failed attempts)")
         return 0

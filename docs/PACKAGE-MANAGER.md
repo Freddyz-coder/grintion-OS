@@ -185,7 +185,11 @@ Rules and limits:
   404 for package archives under `/repos`, so it is not selectable by default.
   Operators can add complete mirrors through `GRINTION_ALA_MIRRORS`.
   `ParallelDownloads = 10` keeps large desktop transactions moving; the helper
-  leaves the primary as a fallback.
+  leaves the primary as a fallback. The image also ships `/etc/gai.conf` with
+  `precedence ::ffff:0:0/96 100`, so name resolution returns IPv4 addresses
+  first: the archive host accepted IPv6 connections but stalled on the paths
+  measured here while IPv4 delivered the same package. IPv6 is still used when
+  a host has no IPv4 address.
 - `/etc/pacman.conf` sets `DisableDownloadTimeout` because the archive can move
   a large package below pacman's default low-speed cutoff. A slow but
   progressing KDE transaction therefore continues instead of aborting and

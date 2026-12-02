@@ -240,6 +240,105 @@ def test_grintion_shield_brute_force_detection(tmp_path: Path):
     assert "198.51.100.42" in data
 
 
+def test_grintion_shield_scans_only_appended_bytes(tmp_path: Path):
+    bans_file = tmp_path / "bans.json"
+    state_file = tmp_path / "state.json"
+    auth_log = tmp_path / "auth.log"
+
+    def failure(ip: str, port: int) -> str:
+        return (
+            f"Nov 07 12:00:01 host sshd[{port}]: Failed password for invalid user "
+            f"admin from {ip} port {port} ssh2\n"
+        )
+
+    auth_log.write_text(failure("198.51.100.7", 50001) + failure("198.51.100.7", 50002))
+    env = {
+        "GRINTION_SHIELD_BANS": str(bans_file),
+        "GRINTION_SHIELD_STATE": str(state_file),
+    }
+
+    # Two of the three required failures: no ban yet, and the offset is saved.
+    first = run_bin("grintion-shield", "scan-log", "--log", str(auth_log), "--max-retry", "3", env=env)
+    assert first.returncode == 0
+    assert "198.51.100.7" not in first.stdout
+    state = json.loads(state_file.read_text())
+    entry = state["logs"][str(auth_log.resolve())]
+    assert entry["offset"] == auth_log.stat().st_size
+
+    # The third failure arrives in a later scan. It must be counted with the
+    # earlier two, otherwise one attempt per cycle would never reach the ban
+    # threshold.
+    with auth_log.open("a", encoding="utf-8") as handle:
+        handle.write(failure("198.51.100.7", 50003))
+    second = run_bin("grintion-shield", "scan-log", "--log", str(auth_log), "--max-retry", "3", env=env)
+    assert second.returncode == 0
+    assert "198.51.100.7" in second.stdout
+
+    state = json.loads(state_file.read_text())
+    entry = state["logs"][str(auth_log.resolve())]
+    assert entry["offset"] == auth_log.stat().st_size
+    assert entry["counts"]["198.51.100.7"] == 3
+
+    # A rotated log is a new inode with new evidence: old counts must not carry
+    # over, or every address that ever failed would be banned for the life of
+    # the state file.
+    auth_log.unlink()
+    auth_log.write_text(failure("203.0.113.9", 51001))
+    third = run_bin("grintion-shield", "scan-log", "--log", str(auth_log), "--max-retry", "3", env=env)
+    assert third.returncode == 0
+    state = json.loads(state_file.read_text())
+    entry = state["logs"][str(auth_log.resolve())]
+    assert entry["counts"] == {"203.0.113.9": 1}
+
+
+def test_grintion_shield_carries_a_split_line_across_scans(tmp_path: Path):
+    bans_file = tmp_path / "bans.json"
+    state_file = tmp_path / "state.json"
+    auth_log = tmp_path / "auth.log"
+    line = (
+        "Nov 07 12:00:01 host sshd[1]: Failed password for invalid user admin "
+        "from 198.51.100.23 port 50001 ssh2\n"
+    )
+    auth_log.write_text(line[:40])
+    env = {
+        "GRINTION_SHIELD_BANS": str(bans_file),
+        "GRINTION_SHIELD_STATE": str(state_file),
+    }
+    assert run_bin("grintion-shield", "scan-log", "--log", str(auth_log), env=env).returncode == 0
+
+    with auth_log.open("a", encoding="utf-8") as handle:
+        handle.write(line[40:])
+    res = run_bin(
+        "grintion-shield", "scan-log", "--log", str(auth_log),
+        "--max-retry", "1", env=env,
+    )
+    assert res.returncode == 0
+    assert "198.51.100.23" in res.stdout
+
+
+def test_grintion_shield_bounds_an_unterminated_tail(tmp_path: Path):
+    """A log with no final newline must not be copied into the state file."""
+    bans_file = tmp_path / "bans.json"
+    state_file = tmp_path / "state.json"
+    auth_log = tmp_path / "auth.log"
+    auth_log.write_bytes(b"x" * (256 * 1024))
+    env = {
+        "GRINTION_SHIELD_BANS": str(bans_file),
+        "GRINTION_SHIELD_STATE": str(state_file),
+    }
+    first = run_bin("grintion-shield", "scan-log", "--log", str(auth_log), env=env)
+    assert first.returncode == 0
+    state = json.loads(state_file.read_text())
+    entry = state["logs"][str(auth_log.resolve())]
+    assert entry["offset"] == auth_log.stat().st_size
+    assert entry["partial"] == ""
+    assert state_file.stat().st_size < 4096
+
+    second = run_bin("grintion-shield", "scan-log", "--log", str(auth_log), env=env)
+    assert second.returncode == 0
+    assert "0 new bytes" in second.stdout
+
+
 def test_grintion_security_profiles_and_report_integration(tmp_path: Path):
     prof_file = tmp_path / "security-profile"
     conf_file = tmp_path / "security.conf"

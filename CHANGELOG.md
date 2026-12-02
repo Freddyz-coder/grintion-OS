@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Package downloads prefer IPv4.** The image ships `/etc/gai.conf` with
+  `precedence ::ffff:0:0/96 100`. The pinned Arch Linux Archive host answered
+  over IPv6 but stalled on the paths measured here, while IPv4 delivered the
+  same package; `/etc/gai.conf` orders the getaddrinfo result that pacman's
+  libcurl uses. IPv6 is still used when a host has no IPv4 address.
+- **Wi-Fi power saving is disabled while the supervised Wi-Fi service runs.**
+  Driver power saving parks the radio between beacons and cut sustained
+  throughput on many cards; the live image downloads whole desktops over that
+  link. The service now sets `power_save off` and logs when a driver rejects it.
+- **`grintion-shield` scans only the bytes appended to a log.** The runit
+  service re-read and re-matched the entire auth log every 30 seconds, so the
+  cost grew with the log for the life of the boot. It now resumes from a saved
+  inode and byte offset, carries a record split across two scans, and keeps
+  failure counts across scans so an attacker sending one attempt per cycle
+  still reaches the ban threshold. A log rotation or truncation resets the
+  offset and counts. Measured on a 124.8 MB log: 2.58 s for the first scan and
+  0.12 s for later scans (previously the full scan cost on every cycle).
+
 ## [0.24.0] - 2026-12-01
 
 ### Added
