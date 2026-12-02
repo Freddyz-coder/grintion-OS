@@ -1,8 +1,9 @@
 # Verification
 
-This document records what was actually executed for Grintion-OS 0.23.2,
-0.23.1, 0.23.0, 0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0, 0.19.0,
-0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3, 0.14.2, 0.14.1, 0.14.0,
+This document records what was actually executed for Grintion-OS 0.24.0,
+0.23.2, 0.23.1, 0.23.0, 0.22.3, 0.22.2, 0.22.1, 0.22.0, 0.21.0, 0.20.0,
+0.19.0, 0.18.0, 0.17.1, 0.17.0, 0.16.1, 0.16.0, 0.14.3, 0.14.2, 0.14.1,
+0.14.0,
 0.13.1, 0.13.0, 0.12.1, 0.12.0 and the earlier work. It does not claim
 coverage of hardware or configurations that were not tested.
 
@@ -13,9 +14,8 @@ from the repository audit. The installer refuses `--keep-home`/`--encrypt-home`
 combinations that would destroy an existing home, validates encryption and
 layout arguments before partitioning, and marks the normal recovery entry;
 desktop uninstall protects base packages and a shared display manager;
-`grintion-config user add` creates a complete account; the DNS leak test no
-longer reports a pass it did not perform; USB text no longer claims
-mass-storage enforcement that is absent; and package pins, scanner conditions,
+`grintion-config user add` creates a complete account; the DNS leak test no longer reports a pass it did not perform; USB mass-storage blocking is now
+enforced by a udev rule and USBGuard policy; and package pins, scanner conditions,
 SBOM metadata, saved-network handling, integrity ownership checks, initramfs
 applets and boot-health fallback selection are repaired. The detailed changes
 are in [CHANGELOG.md](../CHANGELOG.md).
@@ -49,6 +49,71 @@ the staged Arch AppArmor parser (`GRINTION_APPARMOR_ROOT`). The pinned
 | BIOS installer / installed reboot | Passed on the final ISO: install completed, the target booted from disk, login, DHCP `10.0.2.15`, `INSTALLED`, yescrypt shadow entry, seatd socket, udev control and `sudo` |
 | UEFI installer / installed reboot | The same test passed with OVMF and the installed disk |
 | Desktop package transactions | Not rerun end-to-end against live Arch mirrors. Desktop uninstall protection, account creation and boot-health fallback are covered by `tests/test_audit_fixes.py`; the existing QEMU desktop profiles remain historical |
+| Pinned rootfs (`make iso-pinned`) | Not used for this release; the host-rootfs path was used with the staged AppArmor parser |
+| Bare-metal installation / reboot | Not performed |
+| Independent third-party audit | Not performed; `grintion-release-audit` is an automated audit, not external review |
+
+No release signing key was available, so the release is unsigned; verify the
+SHA-256 before use.
+
+## 0.24.0 audit completion and signed inputs (2026-12-02)
+
+0.24.0 completes Phases 3–10 of the repository audit. USB mass-storage
+blocking is enforced by a udev rule and a USBGuard policy that deauthorizes
+connected storage; the kernel archive is verified against kernel.org's signed
+`sha256sums.asc` with a pinned autosigner key and fingerprint; pacman sync
+databases are pinned by SHA-256; package archive provenance is recorded in
+`garb` journals and generations; installed systems no longer retain a public
+fallback resolver; the serial console is opt-in through `--serial`; and the
+unused `--recovery-partition`/`--recovery-size` installer options are gone.
+Phase 3 makes package management stage and verify every archive before the
+first commit, enforce pins and holds through dependencies and upgrades,
+validate cached indexes on every load, and restore package content only from
+archives matching a generation's recorded digest. Phase 4 makes desktop
+account/PAM provisioning, profile parsing, watchdog backend selection,
+pacman-lock checks, `/run` setup and pointer detection target-root aware.
+Phase 5 updates the package, recovery, install, handbook, roadmap, changelog
+and verification text and makes the static gate discover every test module.
+The detailed changes are in [CHANGELOG.md](../CHANGELOG.md).
+
+The ISO was built from source commit `5acd535` with the host-rootfs path and
+the staged Arch AppArmor parser (`GRINTION_APPARMOR_ROOT`). The pinned
+`make iso-pinned` path was not used for this release.
+
+### Release artifact
+
+| Artifact | Value |
+| --- | --- |
+| ISO | `output/grintion-os-x86_64.iso`, 152,952,832 bytes (146 MiB) |
+| SHA-256 | `4960f3a9275bfef868b83608038cab4f8e08bc5fe5d9163afd0a2c338d6e5688` |
+| `BUILD-INFO` source commit | `5acd535` |
+| Kernel | `6.12.114-grintion`, 13,530,112 bytes, SHA-256 `0928afb92a4712197f640a8650c54dd3fce80d77d935af48ef53e217a6c6d977` |
+| Live initramfs | 135,564,538 bytes, SHA-256 `70e412f0d51398c2bc6857935ae9db36bbf5e04c03ad7ad650685b9b31cce58a`; `/etc/grintion/version` = `0.24.0`; 9,561 entries |
+| Installed initramfs | 5,979,492 bytes, SHA-256 `c2c2cedc06a76f9f27c521179b3228bb3eb69de29791ea7f93d67c4a97b4820a` |
+| Limine entries | `Grintion-OS 0.24.0 (live, RAM)` and `Grintion-OS 0.24.0 (recovery shell)` |
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `./build/check.sh` | **354 passed**, 0 failures; shell syntax, shellcheck, Python compilation, documentation links, executable bits, tracked-binary hashes, host inputs and staged-rootfs checks passed |
+| `python3 -m pytest tests/ -q` | **354 passed** (run through the gate) |
+| ISO checksum | `sha256sum -c grintion-os-x86_64.iso.sha256` passed from `output/` |
+| `bin/release-audit artifact` | **38 ok, 0 warn, 0 fail, 1 info**; checksum, `BUILD-INFO` commit `5acd535`, kernel and initramfs hashes, 0.24.0 boot entries, 9,561 initramfs entries, 12 set-ID paths, no baked SSH host keys, 42 audit rules, 177 AppArmor files and the LUKS2 persistence path verified |
+| BIOS live boot | Passed on the final ISO: `6.12.114-grintion`, DHCP `10.0.2.15`, network service, `LIVE`, `FIREWALL_OK`, AppArmor profiles in enforce mode, `SUDO_OK`, `DOCTOR_RC=0`, `AUDIT_RC=0`, `FBCON_OK` and clean `poweroff` |
+| UEFI live boot | The same live-boot test passed with OVMF and `e1000` |
+| BIOS/UEFI installer / installed reboot | **Not rerun** for 0.24.0. `make test-install` and `make test-install-uefi` remain the gates; the 0.23.2 results are historical |
+| Focused Phase 3/4/5 tests | **83 passed** in `tests/test_audit_phase3.py`, `tests/test_audit_phase4.py` and `tests/test_system_tools.py`; the full gate also runs every discovered `tests/test_*.py` module |
+| Desktop package transactions | **Not rerun** end-to-end against live Arch mirrors. Desktop uninstall protection, account creation and boot-health fallback are covered by `tests/test_audit_fixes.py`; the existing QEMU desktop profiles remain historical |
+| Display / network-specific QEMU gates | **Not rerun**; the live-boot test covered the serial console, DHCP and firewall state only |
+| Pins/holds/rollback | Exercised with a signed local repository: dependency pin rejection, hold rejection, `--ignore-pins` upgrade override, exact cached-archive restoration, and refusal when the old archive is unavailable |
+| Target-root desktop | Exercised by sourcing the helper with `GRINTION_DESKTOP_LIB_ONLY=1`: profiles are parsed without execution, and passwd/shadow/group/gshadow plus home ownership are written in the target root |
+| Root-aware locks | Exercised with a fake `/proc`: a pacman targeting another root leaves this root's `db.lck` stale; a pacman targeting this root preserves it in both `selfheal` and `doctor` |
+| Pointer DMI guard | Exercised with QEMU, bare-metal Dell, Microsoft Surface and Hyper-V-shaped DMI fixtures; only a positive VM signature permits the absolute-tablet rule |
+| Serial console | Installed entries carry `grintion.serial=1` only with `--serial`; without it they expose `console=tty0` only. The getty uses the normal PAM login stack. The live ISO keeps its serial console for the automated QEMU tests |
+| USB enforcement | `grintion-usb block-data` writes a udev rule and USBGuard mass-storage policy, deauthorizes connected storage, and reports enforcement only when both policies and the device state agree. Covered by `tests/test_phase8_security_hardening.py` |
+| Audit completion regressions | `tests/test_audit_completion.py` checks package provenance recording, generated audit-rule parity, signed kernel/database pins, public-DNS fallback removal and serial opt-in |
+| Release audit scope | `grintion-release-audit artifact` remains a structural artifact check, not a behavioral security test; the behavior evidence above comes from the test gate |
 | Pinned rootfs (`make iso-pinned`) | Not used for this release; the host-rootfs path was used with the staged AppArmor parser |
 | Bare-metal installation / reboot | Not performed |
 | Independent third-party audit | Not performed; `grintion-release-audit` is an automated audit, not external review |
